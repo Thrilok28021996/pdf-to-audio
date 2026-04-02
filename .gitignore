@@ -1,0 +1,72 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+*.whl
+.pytest_cache/
+*.cover
+.coverage
+htmlcov/
+
+# Virtual environments
+venv/
+env/
+ENV/
+.venv
+pip-log.txt
+pip-delete-this-directory.txt
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+*.sublime-project
+*.sublime-workspace
+
+# OS
+.DS_Store
+Thumbs.db
+*.lnk
+
+# Project specific
+extracted_pdf/
+higgs-audio/
+Kokoro/kokoro-v1_0.pth
+*.wav
+*.mp3
+*.ogg
+*.flac
+*.aac
+
+# Logs
+logs/
+*.log
+/tmp/audio_gen.log
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# Temporary files
+tmp/
+temp/
+*.tmp
+*.bak
+*~
+
+# Documentation (auto-generated)
+.claude/
+
+# Output directories
+output/
+audio_output/

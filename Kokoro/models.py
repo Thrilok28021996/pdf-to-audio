@@ -1,16 +1,16 @@
-# https://github.com/yl4579/StyleTTS2/blob/main/models.py
-from Kokoro.istftnet import Decoder
-from munch import Munch
-from pathlib import Path
-from Kokoro.plbert import load_plbert
-from torch.nn.utils import weight_norm, spectral_norm
+"""StyleTTS2 model components adapted for Kokoro."""
 import json
+from pathlib import Path
+
 import numpy as np
-import os
-import os.path as osp
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from munch import Munch
+from torch.nn.utils import spectral_norm, weight_norm
+
+from Kokoro.istftnet import Decoder
+from Kokoro.plbert import load_plbert
 
 class LearnedDownSample(nn.Module):
     def __init__(self, layer_type, dim_in):
@@ -256,7 +256,6 @@ class TextEncoder(nn.Module):
                 actv,
                 nn.Dropout(0.2),
             ))
-        # self.cnn = nn.Sequential(*self.cnn)
 
         self.lstm = nn.LSTM(channels, channels//2, 1, batch_first=True, bidirectional=True)
 
@@ -542,8 +541,8 @@ class DurationEncoder(nn.Module):
         mask = torch.gt(mask+1, lengths.unsqueeze(1))
         return mask
 
-# https://github.com/yl4579/StyleTTS2/blob/main/utils.py
 def recursive_munch(d):
+    """Recursively convert dict/list to Munch objects."""
     if isinstance(d, dict):
         return Munch((k, recursive_munch(v)) for k, v in d.items())
     elif isinstance(d, list):
@@ -552,20 +551,37 @@ def recursive_munch(d):
         return d
 
 def build_model(path, device):
+    """Build Kokoro model from checkpoint and config."""
     config = Path(__file__).parent / 'config.json'
     assert config.exists(), f'Config path incorrect: config.json not found at {config}'
     with open(config, 'r') as r:
         args = recursive_munch(json.load(r))
     assert args.decoder.type == 'istftnet', f'Unknown decoder type: {args.decoder.type}'
-    decoder = Decoder(dim_in=args.hidden_dim, style_dim=args.style_dim, dim_out=args.n_mels,
-            resblock_kernel_sizes = args.decoder.resblock_kernel_sizes,
-            upsample_rates = args.decoder.upsample_rates,
-            upsample_initial_channel=args.decoder.upsample_initial_channel,
-            resblock_dilation_sizes=args.decoder.resblock_dilation_sizes,
-            upsample_kernel_sizes=args.decoder.upsample_kernel_sizes,
-            gen_istft_n_fft=args.decoder.gen_istft_n_fft, gen_istft_hop_size=args.decoder.gen_istft_hop_size)
-    text_encoder = TextEncoder(channels=args.hidden_dim, kernel_size=5, depth=args.n_layer, n_symbols=args.n_token)
-    predictor = ProsodyPredictor(style_dim=args.style_dim, d_hid=args.hidden_dim, nlayers=args.n_layer, max_dur=args.max_dur, dropout=args.dropout)
+    decoder = Decoder(
+        dim_in=args.hidden_dim,
+        style_dim=args.style_dim,
+        dim_out=args.n_mels,
+        resblock_kernel_sizes=args.decoder.resblock_kernel_sizes,
+        upsample_rates=args.decoder.upsample_rates,
+        upsample_initial_channel=args.decoder.upsample_initial_channel,
+        resblock_dilation_sizes=args.decoder.resblock_dilation_sizes,
+        upsample_kernel_sizes=args.decoder.upsample_kernel_sizes,
+        gen_istft_n_fft=args.decoder.gen_istft_n_fft,
+        gen_istft_hop_size=args.decoder.gen_istft_hop_size
+    )
+    text_encoder = TextEncoder(
+        channels=args.hidden_dim,
+        kernel_size=5,
+        depth=args.n_layer,
+        n_symbols=args.n_token
+    )
+    predictor = ProsodyPredictor(
+        style_dim=args.style_dim,
+        d_hid=args.hidden_dim,
+        nlayers=args.n_layer,
+        max_dur=args.max_dur,
+        dropout=args.dropout
+    )
     bert = load_plbert()
     bert_encoder = nn.Linear(bert.config.hidden_size, args.hidden_dim)
     for parent in [bert, bert_encoder, predictor, decoder, text_encoder]:
@@ -579,7 +595,15 @@ def build_model(path, device):
         decoder=decoder.to(device).eval(),
         text_encoder=text_encoder.to(device).eval(),
     )
-    for key, state_dict in torch.load(path, map_location='cpu', weights_only=True)['net'].items():
+
+    checkpoint = torch.load(path, map_location='cpu', weights_only=True)
+
+    if 'net' in checkpoint:
+        state_dicts = checkpoint['net']
+    else:
+        state_dicts = checkpoint
+
+    for key, state_dict in state_dicts.items():
         assert key in model, key
         try:
             model[key].load_state_dict(state_dict)
