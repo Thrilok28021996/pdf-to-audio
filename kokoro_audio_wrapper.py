@@ -5,7 +5,7 @@ Fast, natural, high-quality TTS optimized for Apple Silicon MPS
 import os
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Optional
 
 import numpy as np
 import torch
@@ -324,70 +324,6 @@ class KokoroAudioWrapper:
         return created_voices
 
 
-def generate_audio_chunks_kokoro(
-    text_chunks: List[str],
-    output_dir: str,
-    voice_name: str = "af",
-    speed: float = 1.0,
-    device: Optional[str] = None
-) -> List[str]:
-    """
-    Generate audio for multiple text chunks using Kokoro
-
-    Args:
-        text_chunks: List of text strings to convert
-        output_dir: Directory to save audio files
-        voice_name: Name of voice to use (default: 'af')
-        speed: Speed multiplier (default: 1.0)
-        device: Device to run on (auto-detected if None)
-
-    Returns:
-        List of generated audio file paths
-
-    Raises:
-        RuntimeError: If Kokoro model fails to initialize
-    """
-    from scipy.io.wavfile import write
-
-    # Get device using utility function
-    device = get_device(device)
-
-    # Initialize Kokoro wrapper
-    kokoro = KokoroAudioWrapper(device=device, voice_name=voice_name)
-    if not kokoro.load_model():
-        raise RuntimeError("Failed to initialize Kokoro")
-
-    os.makedirs(output_dir, exist_ok=True)
-    audio_files = []
-    logger = get_logger(__name__)
-
-    for i, text_chunk in enumerate(text_chunks):
-        if not text_chunk.strip():
-            continue
-
-        logger.info(f"Processing chunk {i+1}/{len(text_chunks)}")
-
-        try:
-            # Generate audio for this chunk
-            audio_data = kokoro.generate_audio(text_chunk, speed=speed)
-
-            # Normalize audio using utility function
-            normalized_audio = normalize_audio(audio_data)
-
-            # Save to file
-            output_file = os.path.join(output_dir, f"chunk_{i:04d}.wav")
-            write(output_file, kokoro.sample_rate, normalized_audio)
-            audio_files.append(output_file)
-
-            logger.info(f"Generated audio saved to: {output_file}")
-
-        except Exception as e:
-            logger.error(f"Failed to generate audio for chunk {i+1}: {e}")
-            continue
-
-    return audio_files
-
-
 if __name__ == "__main__":
     # Quick test and voice blending demo
     import argparse
@@ -478,7 +414,7 @@ Examples:
             exit(1)
 
     # Generate audio
-    from scipy.io.wavfile import write
+    import soundfile as sf
 
     logger.info("Generating audio...")
     logger.info(f"  Text: {args.text[:50]}{'...' if len(args.text) > 50 else ''}")
@@ -490,7 +426,7 @@ Examples:
     # Normalize using utility function
     normalized_audio = normalize_audio(audio)
 
-    write(args.output, kokoro.sample_rate, normalized_audio)
+    sf.write(args.output, normalized_audio, kokoro.sample_rate)
     logger.info(f"Audio saved to: {args.output}")
     logger.info(f"  Duration: {len(audio) / kokoro.sample_rate:.2f} seconds")
     if not args.blend and args.voice in KokoroAudioWrapper.FEMALE_VOICES:

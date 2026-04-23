@@ -1,237 +1,257 @@
 """
-Generate audio from extracted text files using F5-TTS-MLX.
+Generate audiobook audio from extracted text files.
 
-This script processes text files and converts them to audio using the
-F5-TTS text-to-speech model optimized for Apple Silicon.
+Unified generator supporting three TTS models:
+  - chatterbox (default) — best natural narration, emotion control
+  - f5             — stable long-form, voice cloning
+  - kokoro         — fastest, multiple voices
+
+Pipeline:
+    1. python clean.py book.pdf                               # extract text
+    2. python generate_audio.py extracted_pdf/BookName/       # generate audio
+    3. python combine_audio.py extracted_pdf/BookName/audio/  # combine
 """
 import argparse
 import os
+import re
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
-# Enable MPS fallback for unsupported operations
-os.environ['PYTORCH_ENABLE_MPS_FALLBACK'] = '1'
+os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 
 import numpy as np
-from scipy.io.wavfile import write
+import soundfile as sf
+import librosa
 
-from f5_audio_wrapper import F5AudioWrapper
-from config import AudioConfig, PathConfig
+from config import AudioConfig
 from logger_config import setup_logging, get_logger
-from utils import normalize_audio, read_text_file, validate_audio_config
+from utils import normalize_audio, read_text_file
+
+SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
 
 
-def generate_audio_for_file(
-    file_path: Path,
-    f5_audio: F5AudioWrapper,
-    output_dir: Path,
-    voice_style: str,
-    logger
-) -> bool:
-    """
-    Generate audio for a single text file.
+def split_into_chunks(text: str, max_words: int) -> List[str]:
+    """Split text into sentence-aware chunks under max_words."""
+    sentences = SENTENCE_SPLIT.split(text.strip())
+    chunks: List[str] = []
+    current: List[str] = []
+    count = 0
 
-    Args:
-        file_path: Path to input text file
-        f5_audio: F5AudioWrapper instance
-        output_dir: Output directory for audio files
-        voice_style: Voice style to use for generation
-        logger: Logger instance
+    for sentence in sentences:
+        sentence = sentence.strip()
+        if not sentence:
+            continue
+        n = len(sentence.split())
+        if count + n > max_words and current:
+            chunks.append(" ".join(current))
+            current = [sentence]
+            count = n
+        else:
+            current.append(sentence)
+            count += n
 
-    Returns:
-        True if successful, False otherwise
-    """
-    output_path = output_dir / f"{file_path.stem}.wav"
+    if current:
+        chunks.append(" ".join(current))
+    return chunks
 
-    # Skip if already exists
-    if output_path.exists():
-        logger.info(f"{file_path.stem} is already converted, skipping")
-        return True
 
-    try:
-        # Read text file using utility function
-        text = read_text_file(file_path)
+def load_wrapper(model_name: str, voice_gender: str, voice_name: str,
+                 reference_audio: Optional[str], device: Optional[str],
+                 exaggeration: float = 0.35, cfg_weight: float = 0.3):
+    """Instantiate and load the chosen TTS wrapper."""
+    model_name = model_name.lower()
 
-        if not text.strip():
-            logger.warning(f"{file_path.stem} is empty, skipping")
-            return False
-
-        logger.info(f"Generating audio for: {file_path.stem}")
-
-        # Generate audio using F5-TTS-MLX
-        audio_data = f5_audio.generate_audio(
-            text,
-            voice_style=voice_style,
-            temperature=AudioConfig.TEMPERATURE,
-            max_new_tokens=AudioConfig.MAX_NEW_TOKENS
+    if model_name == "chatterbox":
+        from chatterbox_audio_wrapper import ChatterboxAudioWrapper
+        wrapper = ChatterboxAudioWrapper(
+            device=device, exaggeration=exaggeration, cfg_weight=cfg_weight
         )
+        if not wrapper.load_model():
+            raise RuntimeError("Failed to load Chatterbox")
+        return wrapper
 
-        # Normalize and save the audio
-        normalized_audio = normalize_audio(audio_data)
+    if model_name == "f5":
+        from f5_audio_wrapper import F5AudioWrapper
+        wrapper = F5AudioWrapper(voice_gender=voice_gender, quantize=4)
+        if not wrapper.load_model():
+            raise RuntimeError("Failed to load F5-TTS")
+        return wrapper
 
-        write(output_path, f5_audio.sample_rate, normalized_audio)
-        logger.info(f"Audio saved to {output_path}")
+    if model_name == "kokoro":
+        from kokoro_audio_wrapper import KokoroAudioWrapper
+        wrapper = KokoroAudioWrapper(device=device, voice_name=voice_name)
+        if not wrapper.load_model():
+            raise RuntimeError("Failed to load Kokoro")
+        return wrapper
 
-        # Debug: Print audio stats
-        logger.debug(f"Audio stats for {voice_style}:")
-        logger.debug(f"  Audio waveform preview: {audio_data[:10]}")
-        logger.debug(f"  Max amplitude: {max(audio_data) if len(audio_data) > 0 else 0}")
-        logger.debug(f"  Min amplitude: {min(audio_data) if len(audio_data) > 0 else 0}")
-        logger.debug(f"  Audio data type: {audio_data.dtype}")
-        logger.debug(f"  Sample rate: {f5_audio.sample_rate} Hz")
+    raise ValueError(f"Unknown model: {model_name}")
 
+
+def generate_for_model(wrapper, model_name: str, chunk: str,
+                       reference_audio: Optional[str]) -> np.ndarray:
+    """Dispatch generation based on model. Returns float audio."""
+    if model_name == "chatterbox":
+        return wrapper.generate_audio(chunk, audio_prompt_path=reference_audio)
+    if model_name == "f5":
+        return wrapper.generate_audio(chunk, temperature=AudioConfig.TEMPERATURE)
+    if model_name == "kokoro":
+        return wrapper.generate_audio(chunk)
+    raise ValueError(f"Unknown model: {model_name}")
+
+
+def time_stretch(audio: np.ndarray, speed: float) -> np.ndarray:
+    """Slow down or speed up audio without changing pitch."""
+    if speed == 1.0:
+        return audio
+    audio_f32 = audio.astype(np.float32)
+    stretched = librosa.effects.time_stretch(audio_f32, rate=speed)
+    return stretched
+
+
+def generate_chapter(text_file: Path, wrapper, model_name: str,
+                     output_dir: Path, reference_audio: Optional[str],
+                     max_words: int, speed: float, logger) -> bool:
+    """Generate audio for one text file, chunking + caching + concatenating."""
+    output_path = output_dir / f"{text_file.stem}.wav"
+    if output_path.exists():
+        logger.info(f"{text_file.stem}.wav exists, skipping")
         return True
 
-    except FileNotFoundError:
-        logger.error(f"File not found: {file_path}")
-        return False
-    except IOError as e:
-        logger.error(f"IO error reading {file_path.stem}: {e}")
-        return False
-    except Exception as e:
-        logger.error(f"Failed to generate audio for {file_path.stem}: {e}", exc_info=True)
+    text = read_text_file(text_file).strip()
+    if not text:
+        logger.warning(f"{text_file.stem} is empty")
         return False
 
+    chunks = split_into_chunks(text, max_words)
+    logger.info(f"{text_file.stem}: {len(text.split())} words, {len(chunks)} chunks")
 
-def main(
-    input_dir: Optional[str] = None,
-    audio_dir: Optional[str] = None,
-    voice_gender: Optional[str] = None,
-    device: Optional[str] = None
-) -> int:
-    """
-    Main function to generate audio from text files.
+    chunk_dir = output_dir / f"{text_file.stem}_chunks"
+    chunk_dir.mkdir(exist_ok=True)
 
-    Args:
-        input_dir: Directory containing text files (default: ./extracted_pdf)
-        audio_dir: Output directory name (default: higgs_audio)
-        voice_gender: Voice gender preference (default: female)
-        device: Device to use (default: auto-select)
+    sr = wrapper.sample_rate
+    audios: List[np.ndarray] = []
+    failed = 0
 
-    Returns:
-        Exit code (0 for success, 1 for failure)
-    """
-    # Set up logging
+    for idx, chunk in enumerate(chunks, 1):
+        chunk_path = chunk_dir / f"chunk_{idx:04d}.wav"
+
+        if chunk_path.exists():
+            data, _ = sf.read(str(chunk_path), dtype="int16")
+            audios.append(data)
+            continue
+
+        try:
+            logger.info(f"  chunk {idx}/{len(chunks)} ({len(chunk.split())} words)")
+            audio = generate_for_model(wrapper, model_name, chunk, reference_audio)
+            audio = time_stretch(audio, speed)
+            normalized = normalize_audio(audio)
+            sf.write(str(chunk_path), normalized, sr)
+            audios.append(normalized)
+        except Exception as e:
+            logger.error(f"  chunk {idx} failed: {e}")
+            audios.append(np.zeros(int(sr * 0.5), dtype=np.int16))
+            failed += 1
+
+    if failed:
+        logger.warning(f"{failed}/{len(chunks)} chunks failed for {text_file.stem}")
+
+    gap = np.zeros(int(sr * AudioConfig.SILENCE_GAP_SECONDS), dtype=np.int16)
+    parts: List[np.ndarray] = []
+    for i, a in enumerate(audios):
+        parts.append(a)
+        if i < len(audios) - 1:
+            parts.append(gap)
+    final = np.concatenate(parts)
+
+    sf.write(str(output_path), final, sr)
+    duration = len(final) / sr
+    logger.info(f"Saved {output_path.name} ({duration:.1f}s, {duration/60:.1f} min)")
+    return failed == 0
+
+
+def main() -> int:
     setup_logging()
     logger = get_logger(__name__)
 
-    # Parse command line arguments if not provided
-    if input_dir is None:
-        parser = argparse.ArgumentParser(
-            description='Generate audio from extracted text files'
-        )
-        parser.add_argument(
-            '--input-dir',
-            type=str,
-            default='./extracted_pdf',
-            help='Directory containing text files (default: ./extracted_pdf)'
-        )
-        parser.add_argument(
-            '--audio-dir',
-            type=str,
-            default='f5_audio',
-            help='Output directory name (default: f5_audio)'
-        )
-        parser.add_argument(
-            '--voice-gender',
-            type=str,
-            default='female',
-            choices=['male', 'female'],
-            help='Voice gender preference (default: female)'
-        )
-        parser.add_argument(
-            '--device',
-            type=str,
-            choices=['cpu', 'cuda', 'mps'],
-            help='Device to use for generation (default: auto-select)'
-        )
+    parser = argparse.ArgumentParser(
+        description="Generate audiobook from extracted text using Chatterbox/F5/Kokoro"
+    )
+    parser.add_argument("input", type=str,
+                        help="Directory of .txt files OR a single .txt file")
+    parser.add_argument("--model", default="chatterbox",
+                        choices=["chatterbox", "f5", "kokoro"],
+                        help="TTS model (default: chatterbox)")
+    parser.add_argument("--audio-dir", default="audio",
+                        help="Output subdir name inside input dir (default: audio)")
+    parser.add_argument("--voice-gender", default="female",
+                        choices=["male", "female"],
+                        help="F5 voice gender (default: female)")
+    parser.add_argument("--voice-name", default="af",
+                        help="Kokoro voice name (default: af)")
+    parser.add_argument("--reference-audio", default=None,
+                        help="Chatterbox/F5 voice-clone reference audio path")
+    parser.add_argument("--exaggeration", type=float, default=0.35,
+                        help="Chatterbox emotion intensity 0.0-1.0 (default: 0.35 = calm)")
+    parser.add_argument("--cfg-weight", type=float, default=0.3,
+                        help="Chatterbox guidance weight 0.0-1.0 (default: 0.3 = relaxed)")
+    parser.add_argument("--device", default="mps",
+                        choices=["cpu", "cuda", "mps"],
+                        help="Device (default: mps)")
+    parser.add_argument("--max-words", type=int, default=None,
+                        help="Max words per chunk (default: model-appropriate)")
+    parser.add_argument("--speed", type=float, default=1.0,
+                        help="Playback speed 0.5-1.5 (default: 0.9 = slightly slow/calm)")
 
-        args = parser.parse_args()
-        input_dir = args.input_dir
-        audio_dir = args.audio_dir
-        voice_gender = args.voice_gender
-        device = args.device
+    args = parser.parse_args()
 
-    # Validate audio configuration
-    try:
-        validate_audio_config()
-    except ValueError as e:
-        logger.error(f"Invalid audio configuration: {e}")
+    input_path = Path(args.input)
+    if not input_path.exists():
+        logger.error(f"Input not found: {input_path}")
         return 1
 
-    # Set defaults
-    if audio_dir is None:
-        audio_dir = 'f5_audio'
-    if voice_gender is None:
-        voice_gender = AudioConfig.DEFAULT_VOICE_GENDER
+    # Model-appropriate chunk sizes
+    default_max_words = {"chatterbox": 60, "f5": 200, "kokoro": 150}
+    max_words = args.max_words or default_max_words[args.model]
 
-    logger.info(f"Using F5-TTS-MLX (Apple Silicon optimized)")
-    logger.info(f"Voice gender: {voice_gender}")
+    logger.info(f"Model: {args.model}  |  max_words={max_words}  |  speed={args.speed}")
 
-    # Load the F5-TTS-MLX model
-    f5_audio = None
     try:
-        f5_audio = F5AudioWrapper(voice_gender=voice_gender, quantize=4)
-        logger.info("Loading F5-TTS-MLX model...")
-        if not f5_audio.load_model():
-            logger.error("Failed to load F5-TTS-MLX model")
-            logger.error("Please install with: pip install git+https://github.com/lucasnewman/f5-tts-mlx.git")
-            return 1
-
-        # Set up directories
-        input_path = Path(input_dir)
-        if not input_path.exists():
-            logger.error(f"Input directory does not exist: {input_dir}")
-            return 1
-
-        audio_output_path = input_path / audio_dir
-        audio_output_path.mkdir(parents=True, exist_ok=True)
-
-        # Find all text files
-        text_files = sorted([
-            f for f in input_path.iterdir()
-            if f.is_file() and f.suffix == '.txt'
-        ])
-
-        if not text_files:
-            logger.warning(f"No text files found in {input_dir}")
-            return 1
-
-        logger.info(f"Found {len(text_files)} text files to process")
-
-        voice_style = f"natural {voice_gender}"
-        logger.info(f"Using voice style: {voice_style}")
-
-        # Process each file
-        success_count = 0
-        for i, file_path in enumerate(text_files, 1):
-            logger.info(f"Progress: {i}/{len(text_files)}")
-            if generate_audio_for_file(
-                file_path,
-                f5_audio,
-                audio_output_path,
-                voice_style,
-                logger
-            ):
-                success_count += 1
-
-        logger.info(
-            f"Processing complete! "
-            f"Successfully generated {success_count}/{len(text_files)} audio files"
+        wrapper = load_wrapper(
+            args.model, args.voice_gender, args.voice_name,
+            args.reference_audio, args.device,
+            exaggeration=args.exaggeration, cfg_weight=args.cfg_weight,
         )
-
-        return 0 if success_count == len(text_files) else 1
-
     except Exception as e:
-        logger.error(f"Fatal error: {e}", exc_info=True)
+        logger.error(f"Model load failed: {e}")
         return 1
 
-    finally:
-        # Clean up resources
-        if f5_audio is not None:
-            del f5_audio
+    # Resolve files + output dir
+    if input_path.is_file():
+        text_files = [input_path]
+        output_dir = input_path.parent / args.audio_dir
+    else:
+        text_files = sorted(f for f in input_path.iterdir()
+                            if f.is_file() and f.suffix == ".txt")
+        output_dir = input_path / args.audio_dir
+
+    if not text_files:
+        logger.error(f"No .txt files in {input_path}")
+        return 1
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    logger.info(f"Output: {output_dir}")
+
+    success = 0
+    for i, f in enumerate(text_files, 1):
+        logger.info(f"--- {i}/{len(text_files)}: {f.name} ---")
+        if generate_chapter(f, wrapper, args.model, output_dir,
+                            args.reference_audio, max_words, args.speed, logger):
+            success += 1
+
+    logger.info(f"Done: {success}/{len(text_files)} files")
+    return 0 if success == len(text_files) else 1
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     sys.exit(main())

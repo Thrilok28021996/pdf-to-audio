@@ -4,8 +4,9 @@ PDF text extraction module with TOC support.
 import os
 from typing import Callable, List, Optional, Tuple
 
+import re
+
 import fitz
-import regex as re
 
 from config import PDFConfig
 from logger_config import get_logger
@@ -15,12 +16,12 @@ logger = get_logger(__name__)
 
 # Pre-compile regex patterns for better performance
 HYPHEN_PATTERN = re.compile(r"-\n\s*")
-QUOTE_PATTERN_1 = re.compile(r"[""'']")
+CURLY_DOUBLE_QUOTE_PATTERN = re.compile(r'["\u201c\u201d]')
+CURLY_SINGLE_QUOTE_PATTERN = re.compile(r"['\u2018\u2019]")
 SPACE_PUNCTUATION_PATTERN = re.compile(r"\s*([.,;!?])\s*")
-CURLY_QUOTES_PATTERN = re.compile(r'"([^"]*)"')
 STRAIGHT_QUOTES_PATTERN = re.compile(r'"([^"]*)"')
 PUNCTUATION_END_PATTERN = re.compile(r"[.!?]$")
-QUOTE_END_PATTERN = re.compile(r'["""]$')
+QUOTE_END_PATTERN = re.compile(r'"$')
 SPLIT_PUNCTUATION_PATTERN = re.compile(r'(?<=[.!?])\s+(?![""])')
 EXCESSIVE_SPACES_PATTERN = re.compile(r"[ \t]{2,}")
 PUNCTUATION_NEWLINE_PATTERN = re.compile(r"(?<=[.!?])\s*(?!\n)")
@@ -44,13 +45,14 @@ def clean_text(text: str) -> str:
 
     # Merge hyphenated line breaks using pre-compiled pattern
     text = HYPHEN_PATTERN.sub("", text)
-    text = QUOTE_PATTERN_1.sub("", text)
+    # Convert curly quotes to straight quotes (preserve dialogue structure for TTS)
+    text = CURLY_DOUBLE_QUOTE_PATTERN.sub('"', text)
+    text = CURLY_SINGLE_QUOTE_PATTERN.sub("'", text)
 
     # Normalize spaces around punctuation
     text = SPACE_PUNCTUATION_PATTERN.sub(r"\1 ", text)
 
-    # Handle quoted content by placing it on its own line
-    text = CURLY_QUOTES_PATTERN.sub(r'\n"\1"\n', text)
+    # Place quoted dialogue on its own line for cleaner chunking
     text = STRAIGHT_QUOTES_PATTERN.sub(r'\n"\1"\n', text)
 
     # Split text into lines for processing
@@ -402,21 +404,19 @@ def extract_book(
         deduplicated_toc = deduplicate_toc(toc)
         book_name = os.path.splitext(os.path.basename(pdf_path))[0]
 
-        # Output directory structure: extracted_pdf/<book_name>/
-        output_dir = output_base_dir
+        # Always output into extracted_pdf/<book_name>/ so the path
+        # returned is consistent regardless of whether chapters or a
+        # single file is produced.
+        output_dir = os.path.join(output_base_dir, book_name)
         os.makedirs(output_dir, exist_ok=True)
 
         if use_toc and deduplicated_toc and extract_mode == "chapters":
-            output_dir = os.path.join(output_base_dir, book_name)
-            os.makedirs(output_dir, exist_ok=True)
-
             chapters = structure_text_by_toc(deduplicated_toc, all_pages_text)
             save_chapters(chapters, book_name, output_dir)
             logger.info(f"Saved {len(chapters)} chapters to: {output_dir}")
         else:
-            # Either no TOC or user wants the whole book
-            logger.info(f"Output dir is: {output_dir}")
             save_whole_book(book_name, all_pages_text, output_dir)
+            logger.info(f"Saved full text to: {output_dir}")
 
         logger.info("Extraction complete.")
         if progress_callback:

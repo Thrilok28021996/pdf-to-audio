@@ -143,7 +143,7 @@ class F5AudioWrapper:
 
 # Example usage
 if __name__ == "__main__":
-    from scipy.io.wavfile import write
+    import soundfile as sf
     from utils import normalize_audio
 
     # Initialize wrapper
@@ -176,7 +176,7 @@ if __name__ == "__main__":
             # Normalize and save
             normalized = normalize_audio(audio)
             filename = f"test_f5_{i+1}.wav"
-            write(filename, wrapper.sample_rate, normalized)
+            sf.write(filename, normalized, wrapper.sample_rate)
             print(f"✅ Saved to {filename}")
 
         except Exception as e:

@@ -145,32 +145,6 @@ def read_text_file(file_path: Path) -> str:
             raise IOError(f"Failed to read {file_path}: {e}")
 
 
-def validate_path(path: Path, must_exist: bool = True, must_be_dir: bool = False) -> bool:
-    """
-    Validate a file system path.
-
-    Args:
-        path: Path to validate
-        must_exist: Whether the path must already exist
-        must_be_dir: Whether the path must be a directory (if exists)
-
-    Returns:
-        True if valid, False otherwise
-
-    Raises:
-        ValueError: If validation fails and must_exist is True
-    """
-    if must_exist and not path.exists():
-        raise ValueError(f"Path does not exist: {path}")
-
-    if path.exists():
-        if must_be_dir and not path.is_dir():
-            raise ValueError(f"Path is not a directory: {path}")
-        elif not must_be_dir and path.is_file() and not path.is_file():
-            raise ValueError(f"Path is not a file: {path}")
-
-    return True
-
 
 def get_espeak_paths() -> Tuple[Optional[str], Optional[str]]:
     """
