@@ -1,195 +1,114 @@
 """
-F5-TTS-MLX wrapper for PDF to audio conversion
-Native Apple Silicon optimization with emotional support
-Replaces Higgs Audio V2 as primary TTS model
+F5-TTS-MLX wrapper for PDF to audio conversion.
+Native Apple Silicon (MLX). Supports zero-shot voice cloning.
+
+Install: pip install git+https://github.com/lucasnewman/f5-tts-mlx.git
+Voice clone: provide --reference-audio and --reference-text
 """
-from pathlib import Path
+import os
+import tempfile
 from typing import Optional
 
 import numpy as np
-import torch
+import librosa
+import soundfile as sf
 
 try:
-    from f5_tts_mlx.generate import generate
+    from f5_tts_mlx.generate import generate as _f5_generate
     F5_AVAILABLE = True
 except ImportError:
     F5_AVAILABLE = False
-    print("⚠️  F5-TTS-MLX not installed. Install with:")
-    print("   pip install git+https://github.com/lucasnewman/f5-tts-mlx.git")
 
 from logger_config import get_logger
-from config import AudioConfig
 
 
 class F5AudioWrapper:
-    """Wrapper class for F5-TTS-MLX model (primary TTS)"""
+    """F5-TTS-MLX wrapper with optional zero-shot voice cloning."""
 
     def __init__(
         self,
         device: Optional[str] = None,
-        voice_gender: str = "female",
-        quantize: int = 4  # 4-bit quantization for Mac 16GB
+        quantize: int = 4,
+        reference_audio: Optional[str] = None,
+        reference_text: Optional[str] = None,
     ) -> None:
-        """
-        Initialize F5-TTS wrapper
-
-        Args:
-            device: Device to run on (unused, MLX handles automatically)
-            voice_gender: Voice gender preference (for compatibility)
-            quantize: Quantization level (4, 8, or None). 4-bit recommended for 16GB Mac
-        """
         self.logger = get_logger(__name__)
 
         if not F5_AVAILABLE:
             raise ImportError(
-                "F5-TTS-MLX not installed. Install with:\n"
-                "pip install git+https://github.com/lucasnewman/f5-tts-mlx.git"
+                "f5-tts-mlx not installed.\n"
+                "Run: pip install git+https://github.com/lucasnewman/f5-tts-mlx.git"
             )
 
-        self.voice_gender = voice_gender.lower()
+        self.device = "mlx"
         self.quantize = quantize
-        self.model_loaded = False
-        self.sample_rate = 24000  # F5-TTS default
+        self.sample_rate = 24000
         self.model_name = "lucasnewman/f5-tts-mlx"
+        self.reference_audio = reference_audio
+        self.reference_text = reference_text
+        self._ref_wav: Optional[str] = None  # converted WAV path
 
-        self.logger.info(f"F5-TTS initialized (gender={voice_gender}, quantize={quantize})")
+        if reference_audio and not reference_text:
+            self.logger.warning(
+                "F5-TTS voice cloning works best with --reference-text (transcript of the clip). "
+                "Without it, quality may degrade."
+            )
+
+        self.logger.info(
+            f"F5AudioWrapper init: quantize={quantize}bit, "
+            f"voice={'clone' if reference_audio else 'default'}"
+        )
+
+    def _ensure_wav(self, path: str) -> str:
+        """Convert any audio format to 24 kHz mono WAV (librosa+soundfile, no ffmpeg)."""
+        audio, _ = librosa.load(path, sr=self.sample_rate, mono=True)
+        out = tempfile.NamedTemporaryFile(suffix=".wav", delete=False).name
+        sf.write(out, audio, self.sample_rate)
+        self.logger.info(f"Reference audio converted → {out}")
+        return out
 
     def load_model(self) -> bool:
-        """Load the F5-TTS model (happens on first generation)"""
-        try:
-            self.logger.info(f"F5-TTS-MLX model will be loaded on first generation")
-            self.logger.info(f"Using quantization: {self.quantize}-bit" if self.quantize else "No quantization")
-            self.logger.info("This may take 10-15 seconds on first load...")
+        if self.reference_audio:
+            try:
+                self._ref_wav = self._ensure_wav(self.reference_audio)
+            except Exception as e:
+                self.logger.error(f"Failed to convert reference audio: {e}")
+                return False
 
-            # Model is loaded lazily by the generate function
-            self.model_loaded = True
+        self.logger.info("F5-TTS-MLX ready (model loads on first generate call)")
+        return True
 
-            self.logger.info("✅ F5-TTS-MLX ready!")
-            self.logger.info(f"   Device: Apple Silicon (MLX native)")
-            self.logger.info(f"   RAM usage: ~4-6 GB with {self.quantize}-bit quantization" if self.quantize else "   RAM usage: ~8-12 GB")
-            self.logger.info(f"   Emotional quality: 8.5/10")
-            self.logger.info(f"   Emotion tags: [happy], [sad], [angry], [excited], [calm]")
-            return True
-        except Exception as e:
-            self.logger.error(f"Error initializing F5-TTS model: {e}", exc_info=True)
-            return False
-
-    def generate_audio(
-        self,
-        text: str,
-        voice_style: str = "natural female",
-        temperature: float = 0.3,
-        max_new_tokens: Optional[int] = None
-    ) -> np.ndarray:
-        """
-        Generate audio from text using F5-TTS
-
-        Args:
-            text: Text to convert to speech
-                  Supports emotion tags: [happy], [sad], [angry], [excited], [calm]
-                  Example: "Hello! [happy] This is great! [excited] Goodbye. [sad]"
-            voice_style: Style of voice (for compatibility, not used by F5)
-            temperature: Sampling temperature (for compatibility, not used by F5)
-            max_new_tokens: Maximum tokens (for compatibility, not used by F5)
-
-        Returns:
-            numpy array of audio samples at 24kHz
-
-        Raises:
-            RuntimeError: If model fails to load
-            ValueError: If text is empty or invalid
-        """
+    def generate_audio(self, text: str, temperature: float = 0.3) -> np.ndarray:
         if not text or not text.strip():
             raise ValueError("Text cannot be empty")
 
-        if not self.model_loaded:
-            if not self.load_model():
-                raise RuntimeError("Failed to initialize F5-TTS")
-
+        out = tempfile.NamedTemporaryFile(suffix=".wav", delete=False).name
         try:
-            self.logger.debug(f"Generating audio with F5-TTS: {len(text)} characters")
-
-            # F5-TTS supports emotion tags in text
-            # Tags: [happy], [sad], [angry], [excited], [calm]
-            # Example: "Hello [happy] World [sad]"
-
-            # Call generate function with quantization
-            audio = generate(
+            # This f5-tts-mlx version writes to output_path and returns None,
+            # so we read the WAV back rather than using the return value.
+            _f5_generate(
                 generation_text=text,
                 model_name=self.model_name,
-                quantization_bits=self.quantize,
-                # Default parameters optimized for quality
-                steps=8,
-                cfg_strength=2.0,
+                ref_audio_path=self._ref_wav,
+                ref_audio_text=self.reference_text,
+                steps=8,  # low for speed; quality improves at 32 but is slower
+                cfg_strength=2.5,  # higher → stronger voice adherence across chunks
                 sway_sampling_coef=-1.0,
-                speed=1.0
+                speed=1.0,
+                seed=42,
+                quantization_bits=self.quantize,
+                output_path=out,
             )
 
-            # Convert to numpy array if needed
-            if isinstance(audio, torch.Tensor):
-                audio = audio.cpu().numpy()
-
-            # Ensure audio is 1D array
+            audio, _ = sf.read(out, dtype="float32")
             if audio.ndim > 1:
                 audio = audio.squeeze()
 
-            self.logger.debug(f"Generated {len(audio)} audio samples ({len(audio)/self.sample_rate:.2f} seconds)")
-            return audio
+            return audio.astype(np.float32)
 
         except Exception as e:
-            self.logger.error(f"Error generating audio with F5-TTS: {e}", exc_info=True)
+            self.logger.error(f"F5-TTS generation failed: {e}", exc_info=True)
             raise
-
-
-# Example usage
-if __name__ == "__main__":
-    import soundfile as sf
-    from utils import normalize_audio
-
-    # Initialize wrapper
-    wrapper = F5AudioWrapper(quantize=4)
-
-    if not wrapper.load_model():
-        print("❌ Failed to load F5-TTS model")
-        exit(1)
-
-    # Test emotional generation
-    test_texts = [
-        "Hello! This is a test.",
-        "[happy] I'm so excited to meet you!",
-        "[sad] Unfortunately, things didn't work out.",
-        "[excited] This is absolutely amazing!",
-        "[calm] Let me explain this carefully.",
-        "[angry] This is completely unacceptable!",
-    ]
-
-    print("\n" + "="*60)
-    print("Testing F5-TTS Emotional Generation")
-    print("="*60)
-
-    for i, text in enumerate(test_texts):
-        print(f"\n[{i+1}/{len(test_texts)}] Generating: {text}")
-
-        try:
-            audio = wrapper.generate_audio(text)
-
-            # Normalize and save
-            normalized = normalize_audio(audio)
-            filename = f"test_f5_{i+1}.wav"
-            sf.write(filename, normalized, wrapper.sample_rate)
-            print(f"✅ Saved to {filename}")
-
-        except Exception as e:
-            print(f"❌ Error: {e}")
-
-    print("\n" + "="*60)
-    print("✅ Test Complete!")
-    print("="*60)
-    print("\nGenerated files:")
-    print("  test_f5_1.wav - Neutral")
-    print("  test_f5_2.wav - Happy emotion")
-    print("  test_f5_3.wav - Sad emotion")
-    print("  test_f5_4.wav - Excited emotion")
-    print("  test_f5_5.wav - Calm emotion")
-    print("  test_f5_6.wav - Angry emotion")
-    print("\nListen to compare emotional variations!")
+        finally:
+            if os.path.exists(out):
+                os.unlink(out)

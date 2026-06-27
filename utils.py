@@ -1,17 +1,9 @@
-"""
-Shared utility functions for PDF-to-Audio conversion.
-
-This module provides common utilities used across the codebase to eliminate
-code duplication and ensure consistency.
-"""
-import os
-import platform
-import shutil
+"""Shared utilities for PDF-to-Audio conversion."""
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Optional
 
 import numpy as np
-import torch
+from scipy.signal import butter, sosfilt
 
 from config import AudioConfig
 from logger_config import get_logger
@@ -20,244 +12,108 @@ logger = get_logger(__name__)
 
 
 def get_device(preferred_device: Optional[str] = None) -> str:
-    """
-    Select the best available device for audio generation.
+    """Return best available device. Raises ValueError if preferred is unavailable."""
+    import torch  # lazy: only PyTorch backends (Kokoro) need this
 
-    Args:
-        preferred_device: Preferred device ('mps', 'cuda', 'cpu') or None for auto-select
-
-    Returns:
-        Device string: "mps", "cuda", or "cpu"
-
-    Raises:
-        ValueError: If preferred_device is specified but not available
-    """
     if preferred_device is not None:
-        preferred_device = preferred_device.lower()
-
-        # Validate preferred device is available
-        if preferred_device == "mps":
+        d = preferred_device.lower()
+        if d == "mps":
             if not torch.backends.mps.is_available():
-                raise ValueError("MPS device requested but not available")
+                raise ValueError("MPS not available")
             return "mps"
-        elif preferred_device == "cuda":
+        if d == "cuda":
             if not torch.cuda.is_available():
-                raise ValueError("CUDA device requested but not available")
+                raise ValueError("CUDA not available")
             return "cuda"
-        elif preferred_device == "cpu":
+        if d == "cpu":
             return "cpu"
-        else:
-            raise ValueError(f"Unknown device: {preferred_device}")
+        raise ValueError(f"Unknown device: {preferred_device}")
 
-    # Auto-detect best device
     if torch.backends.mps.is_available():
-        logger.info("Auto-selected MPS device (Apple Silicon)")
         return "mps"
-    elif torch.cuda.is_available():
-        logger.info("Auto-selected CUDA device")
+    if torch.cuda.is_available():
         return "cuda"
-    else:
-        logger.info("Auto-selected CPU device")
-        return "cpu"
+    return "cpu"
 
 
-def normalize_audio(audio_data: np.ndarray, max_value: Optional[int] = None) -> np.ndarray:
+def rms_normalize_chunk(audio: np.ndarray, target_dbfs: float = -18.0) -> np.ndarray:
+    """Per-chunk RMS normalization — keeps float32, no filter or int16 conversion.
+
+    Measures RMS over speech frames only (above a silence gate) so chunks with
+    long internal pauses aren't over-boosted relative to dense chunks — that
+    mismatch is what makes perceived loudness drift between chunks.
     """
-    Normalize audio data to int16 format for WAV file output.
+    # ponytail: fixed -40 dBFS gate; make it a param only if a quiet voice needs it
+    speech = audio[np.abs(audio) > 0.01]
+    rms = np.sqrt(np.mean(speech ** 2)) if speech.size else 0.0
+    if rms > 0:
+        target_rms = 10 ** (target_dbfs / 20)
+        audio = audio * (target_rms / rms)
+    return np.clip(audio, -1.0, 1.0).astype(np.float32)
 
-    This function handles various audio data types and ensures proper
-    normalization without clipping or distortion.
 
-    Args:
-        audio_data: Audio data array (any numeric type)
-        max_value: Maximum value for normalization (default: from config)
+def normalize_audio(audio_data: np.ndarray, sample_rate: int = 24000,
+                    max_value: Optional[int] = None) -> np.ndarray:
+    """Normalize float audio to int16 with RMS loudness targeting and high-pass filter.
 
-    Returns:
-        Normalized audio as int16 array
-
-    Raises:
-        ValueError: If audio_data is not a numpy array
+    Steps:
+      1. High-pass at 80 Hz — removes low-freq rumble, voice sounds cleaner
+      2. RMS normalize to TARGET_DBFS — consistent loudness, much louder than peak-only
+      3. Hard clip to [-1, 1] for headroom safety
+      4. Scale to int16
     """
     if not isinstance(audio_data, np.ndarray):
-        raise ValueError(f"audio_data must be numpy array, got {type(audio_data)}")
-
+        raise ValueError(f"Expected numpy array, got {type(audio_data)}")
     if audio_data.size == 0:
-        logger.warning("Empty audio data provided for normalization")
         return np.array([], dtype=np.int16)
-
-    # Already int16, return as-is
     if audio_data.dtype == np.int16:
         return audio_data
-
     if max_value is None:
         max_value = AudioConfig.MAX_AUDIO_VALUE
 
-    # Normalize to [-1, 1] range first, then scale to int16
-    max_val = np.max(np.abs(audio_data))
+    audio = audio_data.astype(np.float32)
 
-    if max_val > 0:
-        # Normalize and scale to int16 range
-        normalized_audio = (audio_data / max_val * max_value).astype(np.int16)
-    else:
-        # Audio is silent (all zeros), just convert type
-        normalized_audio = audio_data.astype(np.int16)
-        logger.debug("Normalized silent audio (all zeros)")
+    # 1. High-pass filter — 80 Hz, 4th-order Butterworth
+    sos = butter(4, 80.0 / (sample_rate / 2), btype="high", output="sos")
+    audio = sosfilt(sos, audio).astype(np.float32)
 
-    return normalized_audio
+    # 2. RMS normalization to target loudness
+    rms = np.sqrt(np.mean(audio ** 2))
+    if rms > 0:
+        target_rms = 10 ** (AudioConfig.TARGET_DBFS / 20)
+        audio = audio * (target_rms / rms)
+
+    # 3. Clip to [-1, 1] — protects against transient peaks after gain
+    audio = np.clip(audio, -1.0, 1.0)
+
+    # 4. Scale to int16
+    return (audio * max_value).astype(np.int16)
 
 
 def read_text_file(file_path: Path) -> str:
-    """
-    Read text file with automatic encoding fallback.
-
-    Tries UTF-8 first, then falls back to latin-1 if UTF-8 fails.
-
-    Args:
-        file_path: Path to text file
-
-    Returns:
-        Contents of the file as string
-
-    Raises:
-        FileNotFoundError: If file doesn't exist
-        IOError: If file cannot be read
-    """
+    """Read text file, UTF-8 with latin-1 fallback."""
     if not file_path.exists():
         raise FileNotFoundError(f"File not found: {file_path}")
-
     if not file_path.is_file():
-        raise IOError(f"Path is not a file: {file_path}")
-
-    # Try UTF-8 first
+        raise IOError(f"Not a file: {file_path}")
     try:
-        with open(file_path, "r", encoding="utf-8") as f:
-            text = f.read()
-        logger.debug(f"Successfully read {file_path.name} with UTF-8 encoding")
-        return text
+        return file_path.read_text(encoding="utf-8")
     except UnicodeDecodeError:
-        logger.warning(f"UTF-8 decode failed for {file_path.name}, trying latin-1")
-        try:
-            with open(file_path, "r", encoding="latin-1") as f:
-                text = f.read()
-            logger.debug(f"Successfully read {file_path.name} with latin-1 encoding")
-            return text
-        except Exception as e:
-            raise IOError(f"Failed to read {file_path}: {e}")
-
-
-
-def get_espeak_paths() -> Tuple[Optional[str], Optional[str]]:
-    """
-    Get platform-appropriate espeak-ng library and binary paths.
-
-    This function detects the operating system and returns appropriate
-    paths for the espeak-ng library and binary, with fallbacks.
-
-    Returns:
-        Tuple of (library_path, binary_path) or (None, None) if not found
-    """
-    system = platform.system()
-
-    # Check environment variables first
-    env_lib = os.environ.get('PHONEMIZER_ESPEAK_LIBRARY')
-    env_bin = os.environ.get('PHONEMIZER_ESPEAK_PATH')
-
-    if env_lib and env_bin:
-        logger.info(f"Using espeak paths from environment variables")
-        return env_lib, env_bin
-
-    if system == 'Darwin':  # macOS
-        # Try Homebrew paths (both Intel and Apple Silicon)
-        possible_lib_paths = [
-            '/opt/homebrew/lib/libespeak-ng.dylib',  # Apple Silicon
-            '/usr/local/lib/libespeak-ng.dylib',     # Intel
-        ]
-        possible_bin_paths = [
-            '/opt/homebrew/bin/espeak-ng',  # Apple Silicon
-            '/usr/local/bin/espeak-ng',     # Intel
-        ]
-
-        for lib_path in possible_lib_paths:
-            if os.path.exists(lib_path):
-                # Find corresponding binary
-                for bin_path in possible_bin_paths:
-                    if os.path.exists(bin_path):
-                        logger.info(f"Found espeak-ng on macOS: {lib_path}, {bin_path}")
-                        return lib_path, bin_path
-
-    elif system == 'Linux':
-        # Try common Linux paths
-        possible_lib_paths = [
-            '/usr/lib/x86_64-linux-gnu/libespeak-ng.so',
-            '/usr/lib64/libespeak-ng.so',
-            '/usr/lib/libespeak-ng.so',
-        ]
-
-        for lib_path in possible_lib_paths:
-            if os.path.exists(lib_path):
-                # Try to find binary using which
-                bin_path = shutil.which('espeak-ng')
-                if bin_path:
-                    logger.info(f"Found espeak-ng on Linux: {lib_path}, {bin_path}")
-                    return lib_path, bin_path
-
-    elif system == 'Windows':
-        # Try to find espeak-ng in PATH
-        bin_path = shutil.which('espeak-ng.exe')
-        if bin_path:
-            # On Windows, the library is typically in the same directory
-            bin_dir = Path(bin_path).parent
-            lib_path = bin_dir / 'libespeak-ng.dll'
-            if lib_path.exists():
-                logger.info(f"Found espeak-ng on Windows: {lib_path}, {bin_path}")
-                return str(lib_path), bin_path
-
-    logger.warning(
-        f"Could not find espeak-ng automatically on {system}. "
-        f"Set PHONEMIZER_ESPEAK_LIBRARY and PHONEMIZER_ESPEAK_PATH environment variables."
-    )
-    return None, None
+        return file_path.read_text(encoding="latin-1")
 
 
 def clear_device_cache(device: str) -> None:
-    """
-    Clear device-specific memory cache.
-
-    Args:
-        device: Device string ('cuda', 'mps', or 'cpu')
-    """
-    if device == "cuda" and torch.cuda.is_available():
-        torch.cuda.empty_cache()
-        logger.debug("CUDA memory cache cleared")
-    elif device == "mps" and torch.backends.mps.is_available():
-        torch.mps.empty_cache()
-        logger.debug("MPS memory cache cleared")
-    # CPU doesn't need cache clearing
-
-
-def validate_audio_config() -> bool:
-    """
-    Validate audio configuration values.
-
-    Returns:
-        True if valid, False otherwise
-
-    Raises:
-        ValueError: If any configuration value is invalid
-    """
-    if AudioConfig.MAX_WORDS_PER_CHUNK < 1:
-        raise ValueError(f"MAX_WORDS_PER_CHUNK must be >= 1, got {AudioConfig.MAX_WORDS_PER_CHUNK}")
-
-    if AudioConfig.TEMPERATURE < 0 or AudioConfig.TEMPERATURE > 2:
-        raise ValueError(f"TEMPERATURE must be in [0, 2], got {AudioConfig.TEMPERATURE}")
-
-    if AudioConfig.MAX_NEW_TOKENS < 1:
-        raise ValueError(f"MAX_NEW_TOKENS must be >= 1, got {AudioConfig.MAX_NEW_TOKENS}")
-
-    if AudioConfig.SILENCE_GAP_SECONDS < 0:
-        raise ValueError(f"SILENCE_GAP_SECONDS must be >= 0, got {AudioConfig.SILENCE_GAP_SECONDS}")
-
-    if AudioConfig.SAMPLE_RATE not in [16000, 22050, 24000, 44100, 48000]:
-        logger.warning(f"Unusual sample rate: {AudioConfig.SAMPLE_RATE} Hz")
-
-    return True
+    """Free GPU/MPS/MLX memory after each chapter."""
+    if device == "mlx":
+        try:
+            import mlx.core as mx
+            mx.clear_cache()
+        except Exception:
+            pass
+        return
+    if device in ("cuda", "mps"):
+        import torch  # lazy: avoid loading PyTorch for MLX-only runs
+        if device == "cuda" and torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        elif device == "mps" and torch.backends.mps.is_available():
+            torch.mps.empty_cache()

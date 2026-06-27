@@ -9,17 +9,21 @@ PyMuPDF>=1.27.0
 ebooklib>=0.19
 beautifulsoup4>=4.13.0
 
-# Audio I/O (replaces scipy.io.wavfile and pydub)
+# Audio I/O + processing
 soundfile>=0.13.0
+librosa>=0.10.0
+torchaudio>=2.0.0
+
+# Text normalization (numbers, abbreviations → spoken form)
+num2words>=0.5.13
 
 # TTS models — install the ones you need:
 #
-# Chatterbox (recommended for storytelling, emotion control, voice clone):
-#   pip install chatterbox-tts
+# Qwen3-TTS via mlx-audio (default — ~1.5GB RAM, Apple Silicon native):
+#   pip install mlx-audio
 #
-# F5-TTS-MLX (stable long-form, Apple Silicon optimized):
+# F5-TTS-MLX (stable narration, Apple Silicon optimized):
 #   pip install git+https://github.com/lucasnewman/f5-tts-mlx.git
 #
 # Kokoro (fastest, in-repo — needs espeak-ng):
 #   brew install espeak-ng
-#   Kokoro model + voices auto-downloaded on first run

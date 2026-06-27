@@ -18,83 +18,63 @@ logger = get_logger(__name__)
 HYPHEN_PATTERN = re.compile(r"-\n\s*")
 CURLY_DOUBLE_QUOTE_PATTERN = re.compile(r'["\u201c\u201d]')
 CURLY_SINGLE_QUOTE_PATTERN = re.compile(r"['\u2018\u2019]")
-SPACE_PUNCTUATION_PATTERN = re.compile(r"\s*([.,;!?])\s*")
+SPACE_PUNCTUATION_PATTERN = re.compile(r"\s*([,;!?])\s*")
 STRAIGHT_QUOTES_PATTERN = re.compile(r'"([^"]*)"')
 PUNCTUATION_END_PATTERN = re.compile(r"[.!?]$")
 QUOTE_END_PATTERN = re.compile(r'"$')
 SPLIT_PUNCTUATION_PATTERN = re.compile(r'(?<=[.!?])\s+(?![""])')
 EXCESSIVE_SPACES_PATTERN = re.compile(r"[ \t]{2,}")
 PUNCTUATION_NEWLINE_PATTERN = re.compile(r"(?<=[.!?])\s*(?!\n)")
+PARAGRAPH_BREAK_PATTERN = re.compile(r"\n\s*\n+")
 EXCESSIVE_NEWLINES_PATTERN = re.compile(r"\n{3,}")
 PAGE_NUMBER_PATTERN = re.compile(r"^\d+$")
 UNSAFE_FILENAME_PATTERN = re.compile(r"[^a-zA-Z0-9_\- ]")
 
 
-def clean_text(text: str) -> str:
-    """
-    Clean and normalize text for TTS processing.
-
-    Args:
-        text: Raw text extracted from PDF
-
-    Returns:
-        Cleaned and normalized text ready for audio generation
-    """
-    if not text:
-        return ""
-
-    # Merge hyphenated line breaks using pre-compiled pattern
+def _clean_paragraph(text: str) -> str:
+    """Clean a single paragraph, preserving its internal sentence structure."""
     text = HYPHEN_PATTERN.sub("", text)
-    # Convert curly quotes to straight quotes (preserve dialogue structure for TTS)
     text = CURLY_DOUBLE_QUOTE_PATTERN.sub('"', text)
     text = CURLY_SINGLE_QUOTE_PATTERN.sub("'", text)
-
-    # Normalize spaces around punctuation
     text = SPACE_PUNCTUATION_PATTERN.sub(r"\1 ", text)
+    text = STRAIGHT_QUOTES_PATTERN.sub(r'"\1"', text)
 
-    # Place quoted dialogue on its own line for cleaner chunking
-    text = STRAIGHT_QUOTES_PATTERN.sub(r'\n"\1"\n', text)
-
-    # Split text into lines for processing
     lines = text.splitlines()
-    processed_lines = []
     buffer = ""
+    processed_lines = []
 
     for line in lines:
         line = line.strip()
         if not line:
-            continue  # Skip empty lines
-
-        if buffer:
-            buffer += " " + line
-        else:
-            buffer = line
-
-        # Check if the buffer ends with punctuation and is not part of a quote
+            continue
+        buffer = (buffer + " " + line).strip() if buffer else line
         if PUNCTUATION_END_PATTERN.search(buffer) and not QUOTE_END_PATTERN.search(buffer):
-            # If there is punctuation within the buffer, split it
-            split_buffer = SPLIT_PUNCTUATION_PATTERN.split(buffer)
-            processed_lines.extend(split_buffer)
+            processed_lines.extend(SPLIT_PUNCTUATION_PATTERN.split(buffer))
             buffer = ""
 
-    # Add any remaining text in the buffer
     if buffer:
         processed_lines.append(buffer)
 
-    # Collapse excessive blank lines
-    processed_lines = [line for line in processed_lines if line.strip()]
+    result = " ".join(line for line in processed_lines if line.strip())
+    return EXCESSIVE_SPACES_PATTERN.sub(" ", result).strip()
 
-    # Collapse excessive spaces
-    processed_text = "\n".join(processed_lines)
-    processed_text = EXCESSIVE_SPACES_PATTERN.sub(" ", processed_text)
 
-    # Add final newlines after punctuation for TTS readability
-    processed_text = PUNCTUATION_NEWLINE_PATTERN.sub("\n", processed_text)
+def clean_text(text: str) -> str:
+    """Clean and normalize text for TTS, preserving paragraph boundaries."""
+    if not text:
+        return ""
 
-    # Remove excessive blank lines
-    processed_text = EXCESSIVE_NEWLINES_PATTERN.sub("\n\n", processed_text)
+    paragraphs = PARAGRAPH_BREAK_PATTERN.split(text)
+    cleaned = []
+    for para in paragraphs:
+        para = para.strip()
+        if not para:
+            continue
+        result = _clean_paragraph(para)
+        if result:
+            cleaned.append(result)
 
-    return processed_text.strip()
+    return "\n\n".join(cleaned)
 
 
 def extract_cleaned_text(

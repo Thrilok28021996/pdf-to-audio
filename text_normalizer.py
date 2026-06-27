@@ -19,6 +19,18 @@ except ImportError:
 
 # Order matters: longer/more specific patterns first
 ABBREVIATIONS = [
+    # Brackets/parens — espeak treats these as word separators causing count mismatch
+    (re.compile(r"\(([^)]*)\)"), r"\1"),     # (text) → text
+    (re.compile(r"\[([^\]]*)\]"), r"\1"),    # [text] → text
+    (re.compile(r"\{([^}]*)\}"), r"\1"),     # {text} → text
+
+    # Punctuation that TTS can't speak — convert to natural pauses/words
+    (re.compile(r"\.{2,}|…"), ", "),         # ellipsis → brief pause
+    (re.compile(r"\s*—\s*"), ", "),           # em dash → brief pause
+    (re.compile(r"\s*–\s*"), " to "),         # en dash (ranges) → "to"
+    (re.compile(r"\s*/\s*"), " or "),         # slash → "or"
+    (re.compile(r"[*#@^~`|\\]"), " "),        # misc symbols → space
+
     (re.compile(r"\bMr\."), "Mister"),
     (re.compile(r"\bMrs\."), "Missus"),
     (re.compile(r"\bMs\."), "Miss"),
@@ -33,6 +45,7 @@ ABBREVIATIONS = [
     (re.compile(r"\be\.g\.", re.IGNORECASE), "for example"),
     (re.compile(r"\bA\.M\.", re.IGNORECASE), "A M"),
     (re.compile(r"\bP\.M\.", re.IGNORECASE), "P M"),
+    (re.compile(r"\bU\.S\.A?\.", re.IGNORECASE), "United States"),
     (re.compile(r"&"), " and "),
 ]
 

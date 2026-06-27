@@ -5,7 +5,7 @@ Install:
     pip install ebooklib beautifulsoup4
 """
 import os
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 try:
     from ebooklib import epub, ITEM_DOCUMENT
@@ -86,7 +86,7 @@ def extract_book(
     use_toc: bool = True,
     extract_mode: str = "chapters",
     output_base_dir: str = "extracted_pdf",
-    progress_callback: Optional[callable] = None,
+    progress_callback: Optional[Callable] = None,
 ) -> str:
     """
     Extract book text from an EPUB file.
