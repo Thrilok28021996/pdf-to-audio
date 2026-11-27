@@ -138,7 +138,8 @@ def load_wrapper(model_name: str, voice_name: str,
                  reference_audio: Optional[str], reference_text: Optional[str],
                  device: Optional[str], instruct: Optional[str] = None,
                  tts_temperature: float = 0.7,
-                 f5_pace: float = 1.0):
+                 f5_pace: float = 1.0,
+                 ref_mode: str = "icl"):
     """Instantiate and load the chosen TTS wrapper."""
     model_name = model_name.lower()
 
@@ -151,6 +152,7 @@ def load_wrapper(model_name: str, voice_name: str,
             reference_audio=reference_audio,
             reference_text=reference_text,
             temperature=tts_temperature,
+            ref_mode=ref_mode,
         )
         if not wrapper.load_model():
             raise RuntimeError("Failed to load Qwen3-TTS")
@@ -331,7 +333,12 @@ def main() -> int:
     parser.add_argument("--reference-audio", default=None,
                         help="Voice-clone reference audio path (qwen3 / f5)")
     parser.add_argument("--reference-text", default=None,
-                        help="Exact transcript of the reference clip — required for cloning")
+                        help="Exact transcript of the reference clip — required for "
+                             "cloning unless --ref-mode xvector")
+    parser.add_argument("--ref-mode", default="icl", choices=["icl", "xvector"],
+                        help="qwen3 cloning interface: icl (ref audio + transcript, "
+                             "closest timbre) or xvector (speaker embedding only, better "
+                             "prosody, no transcript). Default: icl")
     parser.add_argument("--instruct", default=None,
                         help="Qwen3 style prompt (default: built-in calm narrator prompt)")
     parser.add_argument("--audio-dir", default="audio",
@@ -385,15 +392,16 @@ def main() -> int:
                 "audio). Use --model qwen3 (~1.5 GB) or --model f5 (~5 GB)."
             )
             return 1
-        if not args.reference_text:
+        if not args.reference_text and args.ref_mode == "icl":
             logger.error(
-                "--reference-text is required with --reference-audio: it is the "
-                "exact transcript of the clip. Without it the clone drifts to a "
-                "generic voice and the run is wasted."
+                "--reference-text is required with --reference-audio in icl mode: it "
+                "is the exact transcript of the clip. Without it the clone drifts to "
+                "a generic voice and the run is wasted. Pass --ref-mode xvector to "
+                "condition on a speaker embedding instead (no transcript needed)."
             )
             return 1
-        logger.info(f"Voice cloning ON — reference: {ref.name} "
-                    f"({len(args.reference_text.split())} word transcript)")
+        logger.info(f"Voice cloning ON ({args.ref_mode}) — reference: {ref.name} "
+                    f"({len((args.reference_text or '').split())} word transcript)")
 
     # MLX-native models ignore device; PyTorch models default to cpu
     _torch_models = {"qwen3", "kokoro"}
@@ -421,7 +429,7 @@ def main() -> int:
         (args.reference_text or "").encode("utf-8")
     ).hexdigest()[:8]
     voice_key = (
-        f"{args.model}:{args.voice_name}:{ref_key}:{ref_hash}:"
+        f"{args.model}:{args.voice_name}:{ref_key}:{ref_hash}:{args.ref_mode}:"
         f"speed={args.speed}:temp={args.tts_temperature}:"
         f"pace={f5_pace}:words={max_words}"
     )
@@ -436,6 +444,7 @@ def main() -> int:
             args.device, instruct=args.instruct,
             tts_temperature=args.tts_temperature,
             f5_pace=f5_pace,
+            ref_mode=args.ref_mode,
         )
     except Exception as e:
         logger.error(f"Model load failed: {e}")

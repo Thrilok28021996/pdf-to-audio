@@ -35,14 +35,18 @@ except ImportError:
 
 from logger_config import get_logger
 
-BASE_MODEL = "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-bf16"
+BASE_MODEL = "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit"
 PRESET_MODEL = "mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-bf16"
 
 # Which checkpoint a run uses is decided by mode, not by a flag:
 #   cloning (reference clip given)  → Base       — the only checkpoints that
 #   preset voice (no clip)          → CustomVoice   can clone are Base ones.
-# Override either with an env var (the 1.7B Base is already on disk here):
-#   PDF2AUDIO_QWEN3_MODEL=mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit
+#
+# Cloning defaults to the 1.7B Base: same speed class as 0.6B (1.27x vs 1.35x
+# realtime) but it tracks the reference register within 1% instead of 8%, which
+# is the difference between "a narrator" and "that narrator". Drop to 0.6B for
+# drafts:
+#   PDF2AUDIO_QWEN3_MODEL=mlx-community/Qwen3-TTS-12Hz-0.6B-Base-bf16
 BASE_MODEL = os.environ.get("PDF2AUDIO_QWEN3_MODEL", BASE_MODEL)
 PRESET_MODEL = os.environ.get("PDF2AUDIO_QWEN3_PRESET_MODEL", PRESET_MODEL)
 
@@ -92,6 +96,7 @@ class Qwen3TTSWrapper:
         model_id: Optional[str] = None,
         temperature: float = 0.7,
         max_retries: int = 6,
+        ref_mode: str = "icl",
     ) -> None:
         self.logger = get_logger(__name__)
 
@@ -111,6 +116,13 @@ class Qwen3TTSWrapper:
         self._ref_wav: Optional[str] = None
         self.temperature = temperature
         self.max_retries = max_retries
+        self.ref_mode = ref_mode if ref_mode in ("icl", "xvector") else "icl"
+        if self.ref_mode == "xvector" and not reference_text:
+            self.logger.info(
+                "ref_mode=xvector: conditioning on a speaker embedding only — no "
+                "transcript required. Reported (arXiv:2610.23678) to improve "
+                "timing/gain prosody at some cost in timbre; measure before trusting."
+            )
 
         if instruct:
             self.logger.warning(
@@ -119,7 +131,7 @@ class Qwen3TTSWrapper:
             )
         if device and device not in ("cpu", None):
             self.logger.info("Device arg ignored — mlx-audio manages device automatically.")
-        if reference_audio and not reference_text:
+        if reference_audio and not reference_text and self.ref_mode != "xvector":
             self.logger.warning(
                 "--reference-text missing. Voice cloning needs both "
                 "--reference-audio and --reference-text for best results."
@@ -177,11 +189,18 @@ class Qwen3TTSWrapper:
             repetition_penalty=1.1,
             verbose=False,
         )
-        # Clone mode and preset-voice mode are mutually exclusive in mlx-audio:
-        # passing `voice` together with ref_audio/ref_text raises a config
-        # conflict inside Qwen3-TTS, so the speaker name is only sent when we
-        # are NOT cloning.
-        if self._ref_wav and self.reference_text:
+        # Speaker conditioning. Qwen3-TTS exposes two interfaces and they are
+        # not interchangeable (see arXiv:2610.23678):
+        #   ICL      ref_audio + ref_text  — closest timbre, but imports the
+        #                                    reference prosody less well and
+        #                                    hallucinates more (~4.1% vs 2.5%)
+        #   X-Vector ref_audio only        — speaker embedding; clearly better
+        #                                    prosody, no transcript needed
+        # Passing `voice` alongside ref_audio is a config conflict, so the preset
+        # speaker is only ever sent when there is no reference at all.
+        if self._ref_wav and self.ref_mode == "xvector":
+            kwargs["ref_audio"] = self._ref_wav
+        elif self._ref_wav and self.reference_text:
             kwargs["ref_audio"] = self._ref_wav
             kwargs["ref_text"] = self.reference_text
         else:

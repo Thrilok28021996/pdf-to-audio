@@ -135,15 +135,50 @@ trailer, not for twelve chapters.
 
 So the defaults here are:
 
-- **`--voice-profile narrator-f`** — qwen3 0.6B on the 26.7 s reference, `speed 0.8`
-  (≈162 WPM). Fast, stable, adequate fidelity.
-- **`--voice-profile narrator-f-1.7b`** — the 1.7B checkpoint, within 1% of the
-  reference pitch. Already downloaded; use it for final renders.
+- **`--voice-profile narrator-f`** — qwen3 **1.7B** Base on the 26.7 s reference,
+  `speed 0.8` (≈162 WPM). Cloning defaults to 1.7B now: same speed class as 0.6B,
+  but it tracks the reference register within 1% instead of 8%.
+- **`PDF2AUDIO_QWEN3_MODEL=...0.6B-Base-bf16`** — drop to 0.6B for drafts.
+- **`--ref-mode xvector`** — condition on a speaker embedding instead of an ICL
+  prompt: no transcript needed, but on this reference it measured *flatter*
+  (F0 IQR 13.6 vs 19.6), so icl stays the default.
 - **`f5`** — only if you specifically want its timbre on short material, and only
   with a short (3–15 s) reference.
 
 Qwen3 outputs ~200 WPM at `speed 1.0`, which is too brisk for narration — the
 profiles ship with `speed 0.8` for that reason.
+
+### Beyond qwen3 — other 2026 cloners, measured
+
+Same reference clip (26.7 s), same sentence, same metrics. `F0 IQR` is pitch
+variation inside the utterance — the reference (a human) scores 19.2, and a flat
+reading is the single most reliable "sounds synthetic" tell:
+
+| Model | License | Pitch drift | F0 IQR | WER | WPM | RTF | Disk |
+|---|---|---|---|---|---|---|---|
+| *human reference* | — | — | 19.2 | — | — | — | — |
+| `qwen3` 1.7B (icl) | Apache-2.0 | −0.9% | 19.6 | 0.00 | 219 | **1.27×** | 2.9 GB |
+| `zonos3-mini` | Apache-2.0 | **+0.3%** | **33.3** | 0.00 | 180 | 1.95× | 0.9 GB |
+| `chatterbox-multilingual-v3` | MIT | −0.9% | 10.5 | 0.00 | 189 | 3.22× | 3.2 GB |
+| `vibevoice-1.5B` | MIT | −17.6% | 63.5 | 0.00 | 188 | 2.03× | 2.7 GB |
+
+All four are intelligible and clone the register acceptably except VibeVoice,
+which is dynamic to the point of drifting. **ZONOS3-Mini is the most human-sounding
+of the batch** — near-perfect register plus more intonation movement than the
+human clip itself, at 0.9 GB and 44.1 kHz. Chatterbox is the steadiest (which is
+pleasant for twelve chapters, less "alive"), qwen3 is the fastest, and VibeVoice
+is built for 90-minute multi-speaker material rather than single-narrator books.
+
+Only `qwen3`, `f5`, `voxtral` and `kokoro` have wrappers in this repo today. The
+others are one adapter each — `mlx_audio.tts.utils.load_model(repo)` then
+`model.generate(text=..., ref_audio=...)`.
+
+Deliberately left out: **Audio8-TTS-Realistic-0.6B** (top of the public TTS Arena
+for naturalness, 0.6B, Apache-2.0) has no MLX/mlx-audio path — it would need a
+separate runtime, which is the only reason it isn't in the table. **Higgs Audio v3**
+(4B) is the strongest quality-wise but ships under a research licence and needs
+~8 GB; **IndexTTS-2** and **Fish Audio S2** have restrictive weight licences that
+make publishing narration risky.
 
 ---
 
