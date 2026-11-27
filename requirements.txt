@@ -1,29 +1,29 @@
-# Core
-torch>=2.11.0
-numpy>=2.4.0
+# Core (extraction + audio I/O + normalization)
+numpy>=2.0
+scipy>=1.11
+librosa>=0.10
+soundfile>=0.13
+psutil>=5.9            # optional: only used for RAM logging
 
 # PDF extraction
-PyMuPDF>=1.27.0
+PyMuPDF>=1.24
 
 # EPUB extraction
-ebooklib>=0.19
-beautifulsoup4>=4.13.0
-
-# Audio I/O + processing
-soundfile>=0.13.0
-librosa>=0.10.0
-torchaudio>=2.0.0
+ebooklib>=0.18
+beautifulsoup4>=4.12
 
 # Text normalization (numbers, abbreviations → spoken form)
 num2words>=0.5.13
 
-# TTS models — install the ones you need:
+# MLX TTS backends — qwen3 (default, voice cloning) and voxtral.
+# Apple Silicon only; pulls mlx, transformers, huggingface_hub.
+mlx-audio>=0.6.8
+
+# Optional extras — install only what you use:
 #
-# Qwen3-TTS via mlx-audio (default — ~1.5GB RAM, Apple Silicon native):
-#   pip install mlx-audio
-#
-# F5-TTS-MLX (stable narration, Apple Silicon optimized):
+# F5-TTS (zero-shot cloning, ~5 GB RAM):
 #   pip install git+https://github.com/lucasnewman/f5-tts-mlx.git
 #
-# Kokoro (fastest, in-repo — needs espeak-ng):
+# Kokoro (fastest, no cloning; needs PyTorch + espeak-ng):
+#   pip install torch
 #   brew install espeak-ng

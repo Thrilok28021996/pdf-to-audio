@@ -56,5 +56,9 @@ class LoggingConfig:
 
 class ModelConfig:
     F5_QUANTIZATION = _env_int("F5_QUANTIZATION", 4)
+    # F5's model-side speaking rate. 0.78 ≈ 160 WPM soothing narration;
+    # 1.0 ≈ a rushed 248 WPM. --speed in generate_audio.py style is applied
+    # on top of this, so leave --speed at 1.0 unless you deliberately want more.
+    F5_PACE = _env_float("F5_PACE", 0.78)
     KOKORO_MODEL_PATH = _env_str("KOKORO_MODEL_PATH", "Kokoro/kokoro-v1_0.pth")
     KOKORO_VOICES_DIR = _env_str("KOKORO_VOICES_DIR", "Kokoro/voices")

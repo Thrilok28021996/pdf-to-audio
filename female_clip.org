@@ -1,6 +1,0 @@
-i find that when we take our time the most beautiful insights often emerge
-
-
-
-
-python generate_audio.py --model f5 --reference-audio female_clip.mp3 --reference-text "i find that when we take our time the most beautiful insights often emerge"

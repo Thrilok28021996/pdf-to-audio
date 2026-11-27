@@ -43,9 +43,15 @@ higgs-audio/
 Kokoro/kokoro-v1_0.pth
 *.wav
 *.mp3
+*.m4a
 *.ogg
 *.flac
 *.aac
+*.mp4
+
+# Rendered audiobook chapters (large deliverables, not source)
+Long Tide*/
+Long tide*/
 
 # Logs
 logs/

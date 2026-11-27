@@ -4,19 +4,22 @@ Qwen3-TTS wrapper using mlx-audio (Apple MLX native backend).
 Memory: ~1.5 GB (0.6B) vs 15+ GB with PyTorch/MPS.
 Install: pip install mlx-audio
 
-Voice consistency modes:
-  1. Default  — voice prefix only ("Chelsie: <text>"). Low temperature (~0.3) keeps
-               tone consistent; do NOT use temperature 0 — greedy decoding makes the
-               model collapse long chunks into silence. Voice can still drift somewhat.
-  2. Cloning  — provide --reference-audio + --reference-text. A zeroprompt (audio
-               token prefix) is prepended to every chunk, anchoring the voice.
-               This is the recommended mode for consistent narration.
+Voice consistency modes (the checkpoint is chosen by mode, not by a flag):
+  1. Cloning  — provide --reference-audio + --reference-text. Loads the *Base*
+                checkpoint and prepends the reference as an ICL prompt for every
+                chunk, anchoring the voice. This is the recommended narration mode.
+  2. Preset   — no reference clip. Loads the *CustomVoice* checkpoint and uses a
+                built-in speaker (serena, vivian, ryan, dylan, ...). Base
+                checkpoints have no preset voices at all, so this is a separate
+                ~1.2 GB model download on first use.
+                Low temperature (~0.3) keeps the tone steady across chunks.
 
 Degenerate-output guard: the model intermittently fails to emit an end token and runs
 to the max_tokens cap (silence/junk). generate_audio() detects this and retries with a
 fresh seed, then splits the chunk and recurses before failing loud. Smaller chunks
 (max_words ~100) terminate far more reliably, so generate_audio.py defaults qwen3 to 100.
 """
+import os
 import subprocess
 import tempfile
 from typing import Optional
@@ -32,18 +35,40 @@ except ImportError:
 
 from logger_config import get_logger
 
-DEFAULT_MODEL = "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-bf16"
+BASE_MODEL = "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-bf16"
+PRESET_MODEL = "mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-bf16"
+
+# Which checkpoint a run uses is decided by mode, not by a flag:
+#   cloning (reference clip given)  → Base       — the only checkpoints that
+#   preset voice (no clip)          → CustomVoice   can clone are Base ones.
+# Override either with an env var (the 1.7B Base is already on disk here):
+#   PDF2AUDIO_QWEN3_MODEL=mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit
+BASE_MODEL = os.environ.get("PDF2AUDIO_QWEN3_MODEL", BASE_MODEL)
+PRESET_MODEL = os.environ.get("PDF2AUDIO_QWEN3_PRESET_MODEL", PRESET_MODEL)
 
 SPEAKERS = {
-    "chelsie": "Chelsie",
-    "eric":    "Eric",
-    "ethan":   "Ethan",
-    "jessica": "Jessica",
-    "madison": "Madison",
-    "lucas":   "Lucas",
-    "emily":   "Emily",
+    "serena":   "Serena",
+    "vivian":   "Vivian",
+    "uncle_fu": "Uncle_Fu",
+    "ryan":     "Ryan",
+    "aiden":    "Aiden",
+    "ono_anna": "Ono_Anna",
+    "sohee":    "Sohee",
+    "eric":     "Eric",
+    "dylan":    "Dylan",
 }
-DEFAULT_SPEAKER = "Chelsie"
+
+# Names from the older mlx-audio builds / the old README. Mapped so a habit or an
+# old command doesn't hard-fail; anything unmatched falls back to DEFAULT_SPEAKER.
+SPEAKER_ALIASES = {
+    "chelsie": "Serena",
+    "jessica": "Vivian",
+    "madison": "Sohee",
+    "emily": "Ono_Anna",
+    "ethan": "Ryan",
+    "lucas": "Dylan",
+}
+DEFAULT_SPEAKER = "Serena"
 
 
 class Qwen3TTSWrapper:
@@ -64,7 +89,7 @@ class Qwen3TTSWrapper:
         instruct: Optional[str] = None,
         reference_audio: Optional[str] = None,
         reference_text: Optional[str] = None,
-        model_id: str = DEFAULT_MODEL,
+        model_id: Optional[str] = None,
         temperature: float = 0.7,
         max_retries: int = 6,
     ) -> None:
@@ -73,9 +98,12 @@ class Qwen3TTSWrapper:
         if not MLX_AUDIO_AVAILABLE:
             raise ImportError("mlx-audio not installed. Run: pip install mlx-audio")
 
+        self.cloning = bool(reference_audio)
         self.device = "mlx"
-        self.speaker = SPEAKERS.get(speaker.lower(), speaker)
-        self.model_id = model_id
+        self.speaker = self._resolve_speaker(speaker)
+        # Mode picks the checkpoint: Base can clone, CustomVoice has the presets.
+        # They are different weights, so a preset run loads its own model.
+        self.model_id = model_id or (BASE_MODEL if self.cloning else PRESET_MODEL)
         self.model = None
         self.sample_rate = 24000
         self.reference_audio = reference_audio
@@ -85,7 +113,10 @@ class Qwen3TTSWrapper:
         self.max_retries = max_retries
 
         if instruct:
-            self.logger.warning("--instruct not supported by Qwen3-TTS Base. Ignored.")
+            self.logger.warning(
+                "--instruct is only honored by CustomVoice presets in this pipeline; "
+                "ignored for cloning runs."
+            )
         if device and device not in ("cpu", None):
             self.logger.info("Device arg ignored — mlx-audio manages device automatically.")
         if reference_audio and not reference_text:
@@ -94,8 +125,21 @@ class Qwen3TTSWrapper:
                 "--reference-audio and --reference-text for best results."
             )
 
-        mode = "clone" if reference_audio else f"prefix({self.speaker})"
-        self.logger.info(f"Qwen3TTSWrapper init: model={model_id}, mode={mode}")
+        mode = "clone" if self.cloning else f"preset({self.speaker})"
+        self.logger.info(f"Qwen3TTSWrapper init: model={self.model_id}, mode={mode}")
+
+    def _resolve_speaker(self, speaker: str) -> str:
+        """Map preset names/aliases to a real CustomVoice speaker."""
+        key = speaker.lower()
+        if key in SPEAKERS:
+            return SPEAKERS[key]
+        if key in SPEAKER_ALIASES:
+            return SPEAKER_ALIASES[key]
+        self.logger.warning(
+            f"Unknown preset voice {speaker!r}; using {DEFAULT_SPEAKER!r}. "
+            f"Available: {', '.join(sorted(SPEAKERS))}"
+        )
+        return DEFAULT_SPEAKER
 
     def _ensure_wav(self, path: str) -> str:
         """Convert any audio format to 24 kHz mono PCM WAV via ffmpeg."""
@@ -127,18 +171,21 @@ class Qwen3TTSWrapper:
         mx.random.seed(seed)
         kwargs = dict(
             text=text,
-            voice=self.speaker,
             max_tokens=self.MAX_TOKENS,
             temperature=self.temperature,
             top_p=0.9,
             repetition_penalty=1.1,
             verbose=False,
         )
-        # When reference audio is supplied, pass it so mlx-audio builds a
-        # zeroprompt (audio token prefix) that anchors the voice for this chunk.
+        # Clone mode and preset-voice mode are mutually exclusive in mlx-audio:
+        # passing `voice` together with ref_audio/ref_text raises a config
+        # conflict inside Qwen3-TTS, so the speaker name is only sent when we
+        # are NOT cloning.
         if self._ref_wav and self.reference_text:
             kwargs["ref_audio"] = self._ref_wav
             kwargs["ref_text"] = self.reference_text
+        else:
+            kwargs["voice"] = self.speaker
 
         abort_samples = int(self.sample_rate * self._ABORT_S)
         segments, total = [], 0

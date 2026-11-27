@@ -43,6 +43,13 @@ def setup_logging(log_level: str = None) -> logging.Logger:
     file_handler.setFormatter(formatter)
     root_logger.addHandler(file_handler)
 
+    # Third-party libs log every HTTP request and model shard at INFO —
+    # that buries the per-chunk progress lines in ~100 lines of noise.
+    for noisy in ("httpx", "httpx2", "httpcore", "httpcore2", "huggingface_hub",
+                  "urllib3", "filelock", "phonemizer", "transformers", "numba",
+                  "matplotlib", "PIL"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+
     return root_logger
 
 

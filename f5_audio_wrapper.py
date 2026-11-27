@@ -14,8 +14,37 @@ import librosa
 import soundfile as sf
 
 try:
+    import f5_tts_mlx.generate as _f5gen
     from f5_tts_mlx.generate import generate as _f5_generate
     F5_AVAILABLE = True
+
+    # f5-tts-mlx's generate() reloads + re-quantizes the model via
+    # F5TTS.from_pretrained on EVERY call, causing severe progressive slowdown
+    # over a chapter (~1.6 min/chunk → ~15 min/chunk). Memoize it so the model
+    # loads once and is reused for all chunks.
+    _F5_MODEL_CACHE: dict = {}
+    _f5_orig_from_pretrained = _f5gen.F5TTS.from_pretrained.__func__
+
+    def _cached_from_pretrained(cls, model_name, *args, **kwargs):
+        key = (model_name, kwargs.get("quantization_bits"))
+        if key not in _F5_MODEL_CACHE:
+            _F5_MODEL_CACHE[key] = _f5_orig_from_pretrained(cls, model_name, *args, **kwargs)
+        return _F5_MODEL_CACHE[key]
+
+    _f5gen.F5TTS.from_pretrained = classmethod(_cached_from_pretrained)
+    # f5-tts-mlx builds its noise shape as (channels, dur) where `dur` is an
+    # mx.array. mlx >= 0.30 rejects mixed int/array tuples in mx.random.normal
+    # ("incompatible function arguments… Invoked with types: tuple"), so the
+    # sampler dies one step into generation. Coerce the shape to ints.
+    import mlx.core as _mx
+    _orig_normal = _mx.random.normal
+
+    def _normal_shape_compat(shape=None, *args, **kwargs):
+        if shape is not None:
+            shape = tuple(int(x) for x in shape)
+        return _orig_normal(shape, *args, **kwargs)
+
+    _mx.random.normal = _normal_shape_compat
 except ImportError:
     F5_AVAILABLE = False
 
@@ -31,6 +60,7 @@ class F5AudioWrapper:
         quantize: int = 4,
         reference_audio: Optional[str] = None,
         reference_text: Optional[str] = None,
+        pace: float = 1.0,
     ) -> None:
         self.logger = get_logger(__name__)
 
@@ -46,6 +76,7 @@ class F5AudioWrapper:
         self.model_name = "lucasnewman/f5-tts-mlx"
         self.reference_audio = reference_audio
         self.reference_text = reference_text
+        self.pace = pace  # model-side speaking rate; --speed is applied on top
         self._ref_wav: Optional[str] = None  # converted WAV path
 
         if reference_audio and not reference_text:
@@ -55,7 +86,7 @@ class F5AudioWrapper:
             )
 
         self.logger.info(
-            f"F5AudioWrapper init: quantize={quantize}bit, "
+            f"F5AudioWrapper init: quantize={quantize}bit, pace={pace}, "
             f"voice={'clone' if reference_audio else 'default'}"
         )
 
@@ -91,10 +122,10 @@ class F5AudioWrapper:
                 model_name=self.model_name,
                 ref_audio_path=self._ref_wav,
                 ref_audio_text=self.reference_text,
-                steps=8,  # low for speed; quality improves at 32 but is slower
+                steps=6,  # 6 ≈ best speed/quality tradeoff here; 4 degrades, 8 is ~30% slower
                 cfg_strength=2.5,  # higher → stronger voice adherence across chunks
                 sway_sampling_coef=-1.0,
-                speed=1.0,
+                speed=self.pace,
                 seed=42,
                 quantization_bits=self.quantize,
                 output_path=out,

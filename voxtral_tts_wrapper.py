@@ -72,10 +72,11 @@ class VoxtralTTSWrapper:
             )
 
         if reference_audio:
-            self.logger.warning(
-                "Voxtral voice cloning from reference audio is not yet supported "
-                "in mlx-audio (see Blaizzy/mlx-audio#694). --reference-audio ignored. "
-                f"Using preset voice: {self.voice!r}"
+            raise ValueError(
+                "Voxtral has no voice cloning: its mlx-audio port ignores "
+                "reference audio (Blaizzy/mlx-audio#694). Refusing to run rather "
+                "than produce a whole book in the wrong voice.\n"
+                "Use --model qwen3 (recommended, ~1.5 GB) or --model f5 (~5 GB)."
             )
 
         if device and device not in ("cpu", None):

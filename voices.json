@@ -1,0 +1,41 @@
+{
+  "narrator-f": {
+    "description": "Warm female narrator, 26.7 s reference — the long clip is what makes the clone hold pitch. Default.",
+    "model": "qwen3",
+    "reference_audio": "samples/voice_preview_female.wav",
+    "reference_text": "Hello there. I'm so glad you could join me today. We're going to explore some wonderful ideas together. Just relax and let your mind wander. I find that when we take our time, the most beautiful insights often emerge. There's no rush, really. We can just enjoy the journey. I hope you find this time as peaceful as I do.",
+    "speed": 0.8
+  },
+  "narrator-f-short": {
+    "description": "Same voice from the 4.95 s cut. Faster to condition, but drifts ~20% flat in register — kept for comparison only.",
+    "model": "qwen3",
+    "reference_audio": "samples/female_clip_24k.wav",
+    "reference_text": "i find that when we take our time the most beautiful insights often emerge",
+    "speed": 0.8
+  },
+  "narrator-f-1.7b": {
+    "description": "26.7 s reference on the 1.7B Base checkpoint — best register match measured (-0.9%). ~2.5 GB, already on disk.",
+    "model": "qwen3",
+    "reference_audio": "samples/voice_preview_female.wav",
+    "reference_text": "Hello there. I'm so glad you could join me today. We're going to explore some wonderful ideas together. Just relax and let your mind wander. I find that when we take our time, the most beautiful insights often emerge. There's no rush, really. We can just enjoy the journey. I hope you find this time as peaceful as I do.",
+    "speed": 0.8
+  },
+  "narrator-f-f5": {
+    "description": "F5-TTS on the 4.95 s cut. Slower (~5 GB, 3x realtime) and in testing it garbled long references — use for short pieces only.",
+    "model": "f5",
+    "reference_audio": "samples/female_clip_24k.wav",
+    "reference_text": "i find that when we take our time the most beautiful insights often emerge"
+  },
+  "thrilok": {
+    "description": "Second 4.86 s take of the same line (~170 Hz), qwen3 Base.",
+    "model": "qwen3",
+    "reference_audio": "samples/thrilok_ref.wav",
+    "reference_text": "I find that when we take our time the most beautiful insights often emerge.",
+    "speed": 0.8
+  },
+  "default-qwen3": {
+    "description": "No cloning — Qwen3 built-in preset voice (CustomVoice checkpoint).",
+    "model": "qwen3",
+    "voice_name": "serena"
+  }
+}

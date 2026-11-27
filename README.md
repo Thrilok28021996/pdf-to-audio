@@ -1,51 +1,149 @@
 # PDF / EPUB to Audiobook
 
-Convert PDF and EPUB books to high-quality audiobook audio.
+Convert PDF and EPUB books to audiobook audio, with **zero-shot voice cloning**.
 
-Three TTS backends: **Qwen3-TTS** (default), **F5-TTS**, **Kokoro**
+Four TTS backends: **Qwen3-TTS** (default — also the cloning default), **F5-TTS**,
+**Voxtral**, **Kokoro**.
+
+| Model | RAM | Voice cloning | Backend | Use it for |
+|---|---|---|---|---|
+| **`qwen3`** (default) | ~1.5 GB | **Yes** — 5 s clip + transcript | Apple MLX | Everything; the only clone path that is both fast and light |
+| **`f5`** | ~5 GB | **Yes** — zero-shot | Apple MLX | Maximum clone fidelity, slower, tight on 16 GB |
+| **`voxtral`** | ~3.5 GB | No (not in the MLX port) | Apple MLX | Preset voices only, high quality |
+| **`kokoro`** | ~300 MB | No | PyTorch (CPU/MPS) | Fast drafts, no cloning |
 
 ---
 
-## Quick Start
+## Quick Start (this machine: Apple Silicon, 16 GB)
 
 ```bash
-# 1. Install dependencies
-pip install -r requirements.txt
-pip install mlx-audio                                            # Qwen3-TTS (default)
+cd pdf-to-audio
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt          # core + mlx-audio (qwen3, voxtral)
 
-# 2. Extract text from book
+# 1. Extract text
 python clean.py "MyBook.epub"
 
-# 3. Generate audio
-python generate_audio.py "extracted_pdf/MyBook/"
+# 2. Generate audio — cloned voice in one flag
+python generate_audio.py "extracted_pdf/MyBook/" --voice-profile narrator-f
 
-# 4. Combine chapters into one file
+# 3. Join chapters
 python combine_audio.py "extracted_pdf/MyBook/audio/"
 
-# 5. (Optional) Convert to MP3
+# 4. MP3
 ffmpeg -i "extracted_pdf/MyBook/audio/combined_audio.wav" -q:a 2 audiobook.mp3
 ```
 
+> Always run from the activated venv. If you launch Python from a shell that
+> exports its own `PYTHONPATH`, clear it first (`unset PYTHONPATH`), otherwise a
+> foreign `numpy`/`scipy` shadows the venv's and imports fail.
+
+> Model weights land in `$HF_HOME` (this machine: `/Volumes/personal/huggingface`,
+> set in `~/.zshrc`). Launching from a shell without it drops ~2.5 GB into
+> `~/.cache/huggingface` instead — export `HF_HOME=/Volumes/personal/huggingface`
+> in non-login shells (cron, scripts, editors) to keep the boot disk clean.
+
+Optional backends:
+
+```bash
+pip install git+https://github.com/lucasnewman/f5-tts-mlx.git   # f5
+pip install torch && brew install espeak-ng                      # kokoro
+```
+
 ---
 
-## Install
+## Voice cloning
 
-```bash
-pip install -r requirements.txt
+Two models can clone: **`qwen3`** (recommended) and **`f5`**.
+Both need the same two things:
+
+1. a **3–10 second reference clip** (any format — MP3, M4A, WAV, MOV);
+2. the **exact transcript of that clip**, as `--reference-text`.
+
+The transcript is not optional. Without it the model drifts back to a generic
+voice and the whole run is wasted, so `generate_audio.py` refuses to start.
+
+### Saved voice profiles (recommended)
+
+Stop retyping the clip path and transcript. Put them in `voices.json`:
+
+```json
+{
+  "narrator-f": {
+    "model": "qwen3",
+    "reference_audio": "samples/female_clip_24k.wav",
+    "reference_text": "i find that when we take our time the most beautiful insights often emerge",
+    "speed": 1.0
+  }
+}
 ```
 
-Install the TTS backend(s) you want to use:
+```bash
+python generate_audio.py extracted_pdf/Book/ --voice-profile narrator-f
+```
+
+Shipped profiles: `narrator-f` (qwen3 clone), `narrator-f-f5` (same clip via F5),
+`thrilok` (your own voice — fill in its transcript), `default-qwen3` (no cloning).
+Relative paths resolve against the repo root. Explicit flags override the profile,
+so `--voice-profile narrator-f --speed 0.9` works.
+
+### Or pass the clip directly
 
 ```bash
-# Qwen3-TTS — default, Apple MLX native, ~1.5 GB RAM
-pip install mlx-audio
-
-# F5-TTS — voice cloning, Apple MLX native, ~5 GB RAM
-pip install git+https://github.com/lucasnewman/f5-tts-mlx.git
-
-# Kokoro — fastest, built-in voices, ~300 MB RAM
-brew install espeak-ng   # macOS dependency
+python generate_audio.py extracted_pdf/Book/ \
+  --model qwen3 \
+  --reference-audio samples/female_clip_24k.wav \
+  --reference-text "i find that when we take our time the most beautiful insights often emerge"
 ```
+
+The cloned voice is used for every chunk in the run. Do **not** also pass
+`--voice-name` — preset speakers and reference audio are mutually exclusive in
+Qwen3-TTS, and the wrapper drops the speaker automatically when cloning.
+
+### Making a reference clip
+
+```bash
+# Trim 8 s out of any recording, 24 kHz mono
+ffmpeg -i sample.mp3 -ss 5 -t 8 -ar 24000 -ac 1 samples/reference.wav
+
+# Record yourself (macOS)
+sox -d -r 24000 -c 1 samples/my_voice.wav trim 0 8
+```
+
+Then write down exactly what was said — read a sentence you can transcribe
+perfectly. Public-domain narration to sample: [LibriVox](https://librivox.org).
+
+### Which one to pick on 16 GB
+
+Measured on this machine (same reference voice, 31-word passage; WER =
+whisper-large-v3-turbo transcription error against the input text, F0 = median
+pitch vs the reference):
+
+| Model | Reference | Pitch drift | WER | Speed | RAM |
+|---|---|---|---|---|---|
+| `qwen3` 0.6B Base | 4.95 s | **−23%** | 0.00 | 1.0× realtime | ~1.5 GB |
+| `qwen3` 0.6B Base | 26.7 s | +8% | 0.00 | 1.35× realtime | ~1.5 GB |
+| `qwen3` 1.7B Base (8-bit) | 26.7 s | **−0.9%** | 0.00 | 1.27× realtime | ~2.5 GB |
+| `f5` | 4.95 s | +62% | 0.10 | 2.9× realtime | ~5 GB |
+| `f5` | 26.7 s | −2% | **0.53** | 10× realtime | ~5 GB |
+
+Read that table as: **reference-clip length beats model choice.** A 5 s clip
+costs you a fifth of your pitch register no matter which model you use; a 27 s
+clip puts qwen3-1.7B within 1% of the reference. F5 tracks pitch well but garbles
+long references and is 10× slower than realtime on this machine — fine for a
+trailer, not for twelve chapters.
+
+So the defaults here are:
+
+- **`--voice-profile narrator-f`** — qwen3 0.6B on the 26.7 s reference, `speed 0.8`
+  (≈162 WPM). Fast, stable, adequate fidelity.
+- **`--voice-profile narrator-f-1.7b`** — the 1.7B checkpoint, within 1% of the
+  reference pitch. Already downloaded; use it for final renders.
+- **`f5`** — only if you specifically want its timbre on short material, and only
+  with a short (3–15 s) reference.
+
+Qwen3 outputs ~200 WPM at `speed 1.0`, which is too brisk for narration — the
+profiles ship with `speed 0.8` for that reason.
 
 ---
 
@@ -53,13 +151,22 @@ brew install espeak-ng   # macOS dependency
 
 ```
 book.pdf / book.epub
-      ↓  clean.py          — extract and clean text per chapter
+      ↓  clean.py            extract + clean text per chapter
 extracted_pdf/BookName/{01_chapter.txt, 02_chapter.txt, ...}
-      ↓  generate_audio.py — synthesize speech for each chapter
-extracted_pdf/BookName/audio/{01_chapter.wav, 02_chapter.wav, ...}
-      ↓  combine_audio.py  — join all chapters into one file
+      ↓  generate_audio.py   chunk → synthesize → cache each chunk → assemble
+extracted_pdf/BookName/audio/{01_chapter.wav, ...}      ← finished chapters
+extracted_pdf/BookName/audio/01_chapter_chunks/         ← resume cache
+      ↓  combine_audio.py    join chapters
 extracted_pdf/BookName/audio/combined_audio.wav
 ```
+
+Chunks are written to disk as they are generated, so an interrupted run resumes
+where it stopped, and chapter assembly streams chunk → filter → int16 straight to
+the output file. A one-hour chapter therefore costs no more RAM than a one-minute
+one (the old path built ~700 MB of float32 in memory, which is what pushed F5
+runs into swap on 16 GB).
+
+Deleting `*_chunks/` is safe once a chapter WAV exists — that is pure cache.
 
 ---
 
@@ -86,15 +193,32 @@ python generate_audio.py extracted_pdf/BookName/
 
 | Option | Default | Description |
 |---|---|---|
-| `--model` | `qwen3` | `qwen3`, `f5`, `kokoro` |
-| `--voice-name` | `Chelsie` | Voice name (model-specific, see below) |
-| `--voice-gender` | `female` | F5-TTS only: `male`, `female` |
-| `--reference-audio` | — | Path to voice clone reference clip (F5-TTS) |
-| `--reference-text` | — | Transcript of reference clip (F5-TTS) |
+| `--model` | `qwen3` | `qwen3`, `f5`, `voxtral`, `kokoro` |
+| `--voice-profile` | — | Named voice from `voices.json` |
+| `--voice-name` | `Chelsie` | Preset voice (model-specific); ignored when cloning |
+| `--reference-audio` | — | Voice-clone reference clip (qwen3 / f5) |
+| `--reference-text` | — | Exact transcript of the clip — **required** for cloning |
 | `--speed` | `1.0` | Playback speed 0.5–1.5, pitch-preserving |
-| `--max-words` | auto | Words per synthesis chunk |
-| `--device` | `cpu` | `cpu`, `mps`, `cuda` — ignored for MLX models |
+| `--max-words` | auto | Words per synthesis chunk (qwen3 100, f5 200, kokoro 150, voxtral 200) |
+| `--tts-temperature` | `0.3` | Qwen3 sampling temperature; `0.0` collapses long chunks into silence |
+| `--device` | `cpu` / auto | PyTorch device for `qwen3`/`kokoro`; ignored by MLX models |
 | `--audio-dir` | `audio` | Output subdirectory name |
+| `--force` | off | Delete cached chunks and regenerate |
+
+### Speed, and F5's built-in pace
+
+`--speed` time-stretches the finished chunk (pitch preserved). F5 *also* has a
+model-side speaking rate, `F5_PACE` (default `0.78` ≈ 160 WPM — 1.0 sounds like a
+rushed 248 WPM), set with an env var:
+
+```bash
+PDF2AUDIO_F5_PACE=0.85 python generate_audio.py extracted_pdf/Book/ --model f5
+```
+
+Pace is handed to F5 only while `--speed` stays at 1.0, so the two never stack
+into an unusable 0.6×. Every setting that changes audio — model, voice, reference
+transcript, speed, temperature, chunk size — is part of the chunk-cache
+fingerprint, so changing any of them regenerates instead of mixing voices.
 
 ---
 
@@ -108,164 +232,59 @@ Output: `extracted_pdf/BookName/audio/combined_audio.wav`
 
 ---
 
-## TTS Models
+## Preset voices (no cloning)
 
-| Model | RAM | Voice clone | Backend |
+### Qwen3-TTS — `--voice-name`
+
+Two different checkpoints back this model, picked automatically:
+
+| Mode | Checkpoint | RAM | Notes |
 |---|---|---|---|
-| **Qwen3-TTS** (default) | ~1.5 GB | No | Apple MLX native |
-| **F5-TTS** | ~5 GB | Yes | Apple MLX native |
-| **Kokoro** | ~300 MB | No | PyTorch (MPS on Mac) |
+| cloning (a reference clip is given) | `0.6B-Base` | ~1.5 GB | presets don't exist here |
+| preset (no clip) | `0.6B-CustomVoice` | ~1.5 GB | separate ~1.2 GB download, once |
 
----
-
-## Qwen3-TTS
-
-Default model. Native Apple MLX — no PyTorch, no memory bloat.
-Consistent, warm narrator tone across long chapters.
-
-### Basic usage
+Preset speakers: `serena` (default), `vivian`, `uncle_fu`, `ryan`, `aiden`,
+`ono_anna`, `sohee`, `eric`, `dylan`. Old names from earlier builds
+(`Chelsie`, `Jessica`, `Madison`, `Emily`, `Ethan`, `Lucas`) are aliased onto
+these, so existing commands keep working.
 
 ```bash
-python generate_audio.py extracted_pdf/Book/
+python generate_audio.py extracted_pdf/Book/ --voice-name ryan
 ```
 
-### Choose a voice
-
-`--voice-name` selects the speaker. These are built-in voices:
-
-| Voice | Character |
-|---|---|
-| `Chelsie` | Female, warm (default) |
-| `Emily` | Female, clear |
-| `Jessica` | Female, expressive |
-| `Madison` | Female, bright |
-| `Eric` | Male, measured |
-| `Ethan` | Male, clear |
-| `Lucas` | Male, deep |
+Bigger clone model (~2.5 GB quantized, higher quality — already on disk here):
 
 ```bash
-python generate_audio.py extracted_pdf/Book/ --voice-name Emily
-python generate_audio.py extracted_pdf/Book/ --voice-name Lucas
+PDF2AUDIO_QWEN3_MODEL=mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit \
+  python generate_audio.py extracted_pdf/Book/ --voice-profile narrator-f
 ```
 
-### Notes
+Low temperature (0.3) keeps tone consistent across chunks. The wrapper also
+detects degenerate output (silence, or a chunk that runs to the token cap),
+resamples with a fresh seed, then splits the chunk before failing loudly.
 
-- Voice cloning is **not supported** by this model. Use `--model f5` for that.
-- Low temperature (0.1) is applied internally for consistent tone across chunks.
-- For the 1.7B model (higher quality, ~6 GB): edit `qwen3_tts_wrapper.py` and set `DEFAULT_MODEL = _MODEL_1B7`.
+### Kokoro — `--voice-name`
 
----
-
-## F5-TTS
-
-MLX-native F5-TTS with **zero-shot voice cloning** — clone any voice from a short audio clip.
-
-### Install
-
-```bash
-pip install git+https://github.com/lucasnewman/f5-tts-mlx.git
-```
-
-### Basic usage (default voice)
-
-```bash
-python generate_audio.py extracted_pdf/Book/ --model f5
-```
-
-### Voice cloning
-
-Provide a 3–10 second reference clip and its transcript:
-
-```bash
-python generate_audio.py extracted_pdf/Book/ \
-  --model f5 \
-  --reference-audio narrator.wav \
-  --reference-text "Exact words spoken in the clip."
-```
-
-- Reference audio can be **any format** (MP3, M4A, WAV, MOV) — converted automatically via ffmpeg.
-- `--reference-text` is strongly recommended. Without it, cloning quality degrades.
-- The cloned voice is used for all chapters in the run.
-
-### Getting a reference clip
-
-```bash
-# Trim 8 seconds from any audio file
-ffmpeg -i sample.mp3 -ss 5 -t 8 -ar 24000 -ac 1 reference.wav
-
-# Record yourself (macOS)
-sox -d -r 24000 -c 1 my_voice.wav trim 0 8
-```
-
-Free voice sources:
-- [LibriVox](https://librivox.org) — public domain audiobooks, many narrator voices
-
-### Notes
-
-- 4-bit quantization is applied by default to fit in 16 GB RAM.
-- Generation is slower than Qwen3 — about 2–3× longer per chunk.
-
----
-
-## Kokoro
-
-Fastest model. Multiple built-in voices, no reference clip needed.
-Uses PyTorch with MPS fallback on Apple Silicon.
-
-### Install
-
-```bash
-brew install espeak-ng
-```
-
-Kokoro model files must be present at `Kokoro/kokoro-v1_0.pth` and `Kokoro/voices/`.
-
-### Basic usage
-
-```bash
-python generate_audio.py extracted_pdf/Book/ --model kokoro
-```
-
-### Choose a voice
-
-| Voice | Character |
-|---|---|
-| `af` | American female — default warm mix |
-| `af_bella` | American female — smooth |
-| `af_sarah` | American female — clear |
-| `af_sky` | American female — airy |
-| `af_nicole` | American female — expressive |
-| `bf_emma` | British female — natural |
-| `bf_isabella` | British female — elegant |
+`af` (default mix), `af_bella`, `af_sarah`, `af_sky`, `af_nicole`, `bf_emma`,
+`bf_isabella`.
 
 ```bash
 python generate_audio.py extracted_pdf/Book/ --model kokoro --voice-name bf_isabella
-python generate_audio.py extracted_pdf/Book/ --model kokoro --voice-name af_sarah
 ```
 
-### Notes
+Needs `Kokoro/kokoro-v1_0.pth` and `Kokoro/voices/` (already in this repo) plus
+`espeak-ng`.
 
-- Fastest of the three — good for quick drafts or lower-end hardware.
-- No voice cloning. Voice is fixed to built-in voice packs.
-- RAM peak during chunk generation is normal (~500 MB spike per chunk); PyTorch reuses the allocation.
+### Voxtral — `--voice-name`
 
----
-
-## Speed control
-
-Applies to all models. Pitch stays unchanged.
+`casual_female`, `cheerful_female`, `neutral_female`, `casual_male`,
+`neutral_male`, plus French, Spanish, German, Italian, Portuguese, Dutch, Hindi
+and Arabic voices. 6-bit quantized by default (~3.5 GB, noticeably less hiss than
+4-bit).
 
 ```bash
-python generate_audio.py extracted_pdf/Book/ --speed 0.85
+python generate_audio.py extracted_pdf/Book/ --model voxtral --voice-name neutral_male
 ```
-
-| Speed | Effect |
-|---|---|
-| `0.75` | Very slow, meditative |
-| `0.85` | Slow, calm narration |
-| `1.0` | Natural pace (default) |
-| `1.15` | Slightly faster |
-| `1.3` | Fast, dense text |
 
 ---
 
@@ -286,13 +305,21 @@ Applied automatically before synthesis:
 
 ---
 
+## Audio shape
+
+- 24 kHz mono; chapters are written as 16-bit PCM WAV.
+- Each chunk: 80 Hz high-pass (state carried across chunks, so no seams) →
+  peak normalized to −0.4 dBFS.
+- Chunk-level loudness is equalized before saving, so chapters don't drift in
+  perceived volume.
+
+---
+
 ## MP3 output
 
 ```bash
-# Single file
 ffmpeg -i combined_audio.wav -q:a 2 audiobook.mp3
 
-# All chapter WAVs in a directory
 for f in extracted_pdf/Book/audio/*.wav; do
   ffmpeg -i "$f" -q:a 2 "${f%.wav}.mp3"
 done
@@ -302,42 +329,34 @@ done
 
 ## EPUB notes
 
-EPUB extraction follows the spine (reading order). Chapter titles come from heading tags or TOC entries. All `generate_audio.py` commands work unchanged.
+EPUB extraction follows the spine (reading order). Chapter titles come from
+heading tags or TOC entries. All `generate_audio.py` commands work unchanged.
 
 ```bash
-python clean.py book.epub                        # default: split by chapters
-python clean.py book.epub --extract-mode whole   # single file, no chapter split
-python clean.py book.epub --no-toc               # ignore TOC, one file per spine item
+python clean.py book.epub                        # chapters (default)
+python clean.py book.epub --extract-mode whole   # one file
+python clean.py book.epub --no-toc               # one file per spine item
 ```
 
 ---
 
-## Full examples
+## Layout
 
-### Default — Qwen3-TTS, Chelsie voice
-
-```bash
-python clean.py "Adventures of Sherlock Holmes.epub"
-python generate_audio.py "extracted_pdf/Adventures of Sherlock Holmes/"
-python combine_audio.py "extracted_pdf/Adventures of Sherlock Holmes/audio/"
-ffmpeg -i "extracted_pdf/Adventures of Sherlock Holmes/audio/combined_audio.wav" -q:a 2 sherlock.mp3
+```
+clean.py / extract.py / extract_epub.py   text extraction
+generate_audio.py                         chunking, caching, synthesis, assembly
+qwen3_tts_wrapper.py                      Qwen3-TTS via mlx-audio (+ cloning)
+f5_audio_wrapper.py                       F5-TTS-MLX (+ cloning)
+voxtral_tts_wrapper.py                    Voxtral via mlx-audio (presets only)
+kokoro_audio_wrapper.py                   Kokoro-82M via PyTorch
+combine_audio.py                          join chapter WAVs
+utils.py                                  audio assembly, normalization, helpers
+config.py                                 env-overridable settings (PDF2AUDIO_*)
+voices.json                               saved voice-clone profiles
+samples/                                  reference clips + cover art
+make_karaoke_video*.py                    karaoke video renderers (optional)
 ```
 
-### F5-TTS with voice cloning
-
-```bash
-python clean.py "My Book.epub"
-python generate_audio.py "extracted_pdf/My Book/" \
-  --model f5 \
-  --reference-audio my_narrator.wav \
-  --reference-text "The exact words spoken in the reference clip."
-python combine_audio.py "extracted_pdf/My Book/audio/"
-```
-
-### Kokoro — fastest run
-
-```bash
-python clean.py "My Book.epub"
-python generate_audio.py "extracted_pdf/My Book/" --model kokoro --voice-name af_bella --speed 1.1
-python combine_audio.py "extracted_pdf/My Book/audio/"
-```
+`config.py` knobs (all overridable with `PDF2AUDIO_*` env vars):
+`TEMPERATURE`, `SILENCE_GAP_SECONDS` (0.3), `TARGET_DBFS`, `F5_QUANTIZATION` (4),
+`F5_PACE` (0.78), `LOG_LEVEL`, `OUTPUT_DIR`.
