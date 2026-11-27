@@ -6,6 +6,12 @@
     "reference_text": "Hello there. I'm so glad you could join me today. We're going to explore some wonderful ideas together. Just relax and let your mind wander. I find that when we take our time, the most beautiful insights often emerge. There's no rush, really. We can just enjoy the journey. I hope you find this time as peaceful as I do.",
     "speed": 0.8
   },
+  "narrator-f-zonos": {
+    "description": "ZONOS3-Mini (Apache-2.0, 0.9 GB, 44.1 kHz) — most natural of the tested cloners, clones from the clip alone (no transcript).",
+    "model": "zonos",
+    "reference_audio": "samples/voice_preview_female.wav",
+    "speed": 0.85
+  },
   "narrator-f-short": {
     "description": "Same voice from the 4.95 s cut. Faster to condition, but drifts ~20% flat in register — kept for comparison only.",
     "model": "qwen3",

@@ -139,7 +139,8 @@ def load_wrapper(model_name: str, voice_name: str,
                  device: Optional[str], instruct: Optional[str] = None,
                  tts_temperature: float = 0.7,
                  f5_pace: float = 1.0,
-                 ref_mode: str = "icl"):
+                 ref_mode: str = "icl",
+                 speed: float = 1.0):
     """Instantiate and load the chosen TTS wrapper."""
     model_name = model_name.lower()
 
@@ -170,6 +171,18 @@ def load_wrapper(model_name: str, voice_name: str,
             raise RuntimeError("Failed to load F5-TTS")
         return wrapper
 
+    if model_name == "zonos":
+        from zonos_tts_wrapper import ZonosTTSWrapper
+        wrapper = ZonosTTSWrapper(
+            reference_audio=reference_audio,
+            reference_text=reference_text,
+            speed=speed,
+            temperature=max(0.3, tts_temperature),
+        )
+        if not wrapper.load_model():
+            raise RuntimeError("Failed to load ZONOS3-Mini")
+        return wrapper
+
     if model_name == "kokoro":
         from kokoro_audio_wrapper import KokoroAudioWrapper
         wrapper = KokoroAudioWrapper(device=device, voice_name=voice_name)
@@ -194,7 +207,7 @@ def load_wrapper(model_name: str, voice_name: str,
 
 def generate_for_model(wrapper, model_name: str, chunk: str) -> np.ndarray:
     """Dispatch generation to the correct wrapper."""
-    if model_name in ("qwen3", "kokoro", "voxtral"):
+    if model_name in ("qwen3", "zonos", "kokoro", "voxtral"):
         return wrapper.generate_audio(chunk)
     if model_name == "f5":
         return wrapper.generate_audio(chunk, temperature=AudioConfig.TEMPERATURE)
@@ -276,7 +289,10 @@ def generate_chapter(text_file: Path, wrapper, model_name: str,
             logger.info(f"  chunk {idx}/{len(chunks)} ({len(chunk.split())} words) | RAM: {_rss_mb():.0f} MB")
             audio = generate_for_model(wrapper, model_name, chunk)
             logger.debug(f"  chunk {idx} generated | RAM: {_rss_mb():.0f} MB")
-            audio = time_stretch(audio, speed)
+            # ZONOS3 applies speed inside the model; time-stretching again would
+            # stack a second slowdown on top.
+            if not getattr(wrapper, "native_speed", False):
+                audio = time_stretch(audio, speed)
             audio = rms_normalize_chunk(audio)
             sf.write(str(chunk_path), audio.astype(np.float32),
                      wrapper.sample_rate, subtype="FLOAT")
@@ -322,7 +338,7 @@ def main() -> int:
     parser.add_argument("input", type=str,
                         help="Directory of .txt files OR a single .txt file")
     parser.add_argument("--model", default=None,
-                        choices=["qwen3", "f5", "kokoro", "voxtral"],
+                        choices=["qwen3", "zonos", "f5", "kokoro", "voxtral"],
                         help="TTS model (default: qwen3)")
     parser.add_argument("--voice-profile", default=None,
                         help="Named voice from voices.json (model + reference clip + "
@@ -392,7 +408,12 @@ def main() -> int:
                 "audio). Use --model qwen3 (~1.5 GB) or --model f5 (~5 GB)."
             )
             return 1
-        if not args.reference_text and args.ref_mode == "icl":
+        # Who needs a transcript: qwen3's ICL prompt and F5's target conditioning.
+        # ZONOS3 clones from the audio alone, so it must not be blocked.
+        needs_transcript = (
+            (args.model == "qwen3" and args.ref_mode == "icl") or args.model == "f5"
+        )
+        if needs_transcript and not args.reference_text:
             logger.error(
                 "--reference-text is required with --reference-audio in icl mode: it "
                 "is the exact transcript of the clip. Without it the clone drifts to "
@@ -419,7 +440,7 @@ def main() -> int:
         logger.error(f"Input not found: {input_path}")
         return 1
 
-    default_max_words = {"qwen3": 100, "f5": 200, "kokoro": 150, "voxtral": 200}
+    default_max_words = {"qwen3": 100, "zonos": 120, "f5": 200, "kokoro": 150, "voxtral": 200}
     max_words = args.max_words or default_max_words[args.model]
 
     # Fingerprint identifies everything that shapes a chunk's audio. Any change
@@ -445,6 +466,7 @@ def main() -> int:
             tts_temperature=args.tts_temperature,
             f5_pace=f5_pace,
             ref_mode=args.ref_mode,
+            speed=args.speed,
         )
     except Exception as e:
         logger.error(f"Model load failed: {e}")
