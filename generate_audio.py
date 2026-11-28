@@ -85,7 +85,8 @@ def load_voice_profile(name: str, logger) -> dict:
 SCENE_BREAK = re.compile(r"(?:\n\s*){2,}")
 
 
-def split_into_chunks(text: str, max_words: int) -> List[tuple]:
+def split_into_chunks(text: str, max_words: int,
+                      min_words: Optional[int] = None) -> List[tuple]:
     """Split text into sentence-aware chunks under max_words.
 
     Returns (chunk_text, boundary_kind) tuples, where boundary_kind describes the
@@ -93,8 +94,11 @@ def split_into_chunks(text: str, max_words: int) -> List[tuple]:
         "comma"      mid-sentence split (a sentence longer than max_words)
         "sentence"   more sentences follow in the same paragraph
         "paragraph"  paragraph ends
-        "scene"      paragraph ends and a blank-line/ornament break follows
+        "scene"      paragraph ends and a section break follows
         "none"       last chunk
+
+    min_words merges very short chunks forward (dialogue beats like "Yes!" otherwise
+    become their own model call followed by a full paragraph pause).
     """
     paragraphs = PARAGRAPH_SPLIT.split(text.strip())
     chunks: List[tuple] = []
@@ -107,11 +111,12 @@ def split_into_chunks(text: str, max_words: int) -> List[tuple]:
         current: List[str] = []
         count = 0
         is_last_para = p_idx == len(paragraphs) - 1
-        # A section break is either a short ornament line ("***", "—") or the
-        # next paragraph being short and self-contained.
-        is_scene = False
-        if not is_last_para and len(paragraph.split()) <= 6:
-            is_scene = not re.search(r"[.!?]\s*$", paragraph)
+        # A section break is a short ornament/heading-like line. Strip closing
+        # quotes first — '"Why?"' ends in a quote, not in punctuation, and used to
+        # be misclassified as a scene break (1.8 s pause after one word).
+        core = paragraph.strip().strip('"\'“”‘’')
+        is_scene = (not is_last_para and len(paragraph.split()) <= 6
+                    and not re.search(r"[.!?,;:—–-]$", core))
 
         for s_idx, sentence in enumerate(sentences):
             sentence = sentence.strip()
@@ -152,9 +157,31 @@ def split_into_chunks(text: str, max_words: int) -> List[tuple]:
                 current = []
                 count = 0
 
-    # Anything trailing gets a terminal boundary rather than dangling.
-    if chunks:
-        chunks[-1] = (chunks[-1][0], "none")
+    if not chunks:
+        return chunks
+
+    # Merge short chunks forward: a 1-word dialogue beat should not cost its own
+    # generation plus a 1 s paragraph pause. The merged chunk keeps the *later*
+    # boundary, since the pause now happens inside one chunk.
+    if min_words and min_words > 0:
+        merged: List[tuple] = []
+        buf_text, buf_kind = None, None
+        for chunk_text, kind in chunks:
+            if buf_text is None:
+                buf_text, buf_kind = chunk_text, kind
+                continue
+            if (len(buf_text.split()) < min_words
+                    and len(buf_text.split()) + len(chunk_text.split()) <= max_words):
+                buf_text = f"{buf_text} {chunk_text}"
+                buf_kind = kind
+            else:
+                merged.append((buf_text, buf_kind))
+                buf_text, buf_kind = chunk_text, kind
+        if buf_text is not None:
+            merged.append((buf_text, buf_kind))
+        chunks = merged
+
+    chunks[-1] = (chunks[-1][0], "none")
     return chunks
 
 
@@ -273,7 +300,8 @@ def generate_chapter(text_file: Path, wrapper, model_name: str,
         return False
 
     text = normalize_text(text)
-    chunks = split_into_chunks(text, max_words)
+    chunks = split_into_chunks(text, max_words,
+                               min_words=AudioConfig.MIN_CHUNK_WORDS or max_words // 5)
     logger.info(f"{text_file.stem}: {len(text.split())} words, {len(chunks)} chunks")
 
     # Invalidate cache if voice/model changed since last run

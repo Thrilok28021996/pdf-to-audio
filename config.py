@@ -34,6 +34,9 @@ class AudioConfig:
     GAP_SCENE = _env_float("GAP_SCENE", 1.8)
     # How much of the previous chunk's decay is carried into the next gap.
     BRIDGE_MS = _env_int("BRIDGE_MS", 180)
+    # Short chunks (dialogue beats like "Yes!") merge forward into the next chunk
+    # instead of paying a full model call plus a paragraph pause. 0 = disabled.
+    MIN_CHUNK_WORDS = _env_int("MIN_CHUNK_WORDS", 0)  # 0 -> max_words // 5
 
 
 class PDFConfig:
