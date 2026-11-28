@@ -56,7 +56,7 @@ YEAR_RE = re.compile(r"\b(1[0-9]{3}|20[0-9]{2})\b")
 DECADE_RE = re.compile(r"\b(1[0-9]{3}|20[0-9]{2})s\b")
 ORDINAL_RE = re.compile(r"\b(\d+)(st|nd|rd|th)\b")
 NUMBER_RE = re.compile(r"\b\d+(?:\.\d+)?\b")
-MULTI_SPACE_RE = re.compile(r"\s{2,}")
+MULTI_SPACE_RE = re.compile(r"[ \t]{2,}")
 
 
 def _safe_num2words(value, **kwargs) -> Optional[str]:
@@ -139,5 +139,10 @@ def normalize_text(text: str) -> str:
         text = ORDINAL_RE.sub(_ordinal_sub, text)
         text = NUMBER_RE.sub(_number_sub, text)
 
+    # Collapse runs of spaces/tabs — but never touch newlines. Flattening "\n\n"
+    # to a space is what silently killed paragraph detection (and therefore every
+    # paragraph/scene pause) before chunking.
     text = MULTI_SPACE_RE.sub(" ", text)
+    text = re.sub(r"[ \t]*\n[ \t]*", "\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
     return text

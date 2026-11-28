@@ -300,10 +300,13 @@ happen at every join:
 
 Measured on a synthetic worst case (chunks whose pitch and trailing silence differ
 by design), the abruptest speech→silence drop fell from **174 dB in one 10 ms frame
-to 20 dB spread over the fade**, and on a real 6-chunk chapter from 10.1 dB to
-9.5 dB while removing **2.35 s of dead air**. The click proxy dropped from 0.19 to
-0.13. What this does *not* do is carry prosody — pitch still resets per chunk,
-because every chunk is generated independently from the reference.
+to 20 dB spread over the fade**; on real speech it went 10.1 → 9.5 dB with
+**2.35 s of dead air removed**. On a 5-paragraph demo the four paragraph gaps came
+out at **1.16 / 1.15 / 1.15 / 1.14 s** — deterministic to ±10 ms, where the old
+code produced whatever the model happened to leave behind.
+
+What this does *not* do is carry prosody: pitch still resets per chunk, because
+every chunk is generated independently from the reference.
 
 ### Speed, and F5's built-in pace
 
@@ -402,6 +405,9 @@ Applied automatically before synthesis:
 | `3rd` | third |
 | `—` | pause |
 | `…` | pause |
+
+Paragraph breaks survive normalization (they drive paragraph/scene pauses at
+assembly). Only runs of spaces and tabs are collapsed — never newlines.
 
 ---
 
