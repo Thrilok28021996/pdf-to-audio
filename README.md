@@ -20,19 +20,30 @@ Four TTS backends: **Qwen3-TTS** (default — also the cloning default), **F5-TT
 ```bash
 cd pdf-to-audio
 python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt          # core + mlx-audio (qwen3, voxtral)
+pip install -r requirements.txt          # core + mlx-audio (qwen3, zonos, voxtral)
 
-# 1. Extract text
-python clean.py "MyBook.epub"
+# Whole book in one command: extract (if needed) -> every chapter -> join -> MP3
+python make_audiobook.py MyBook.epub --voice-profile thrilok --mp3
 
-# 2. Generate audio — cloned voice in one flag
-python generate_audio.py "extracted_pdf/MyBook/" --voice-profile narrator-f
+# Or already-extracted chapters
+python make_audiobook.py extracted_pdf/MyBook --voice-profile thrilok --mp3
+```
 
-# 3. Join chapters
-python combine_audio.py "extracted_pdf/MyBook/audio/"
+Re-running is safe: finished chapters are skipped, an interrupted chapter resumes
+from its chunk cache. A full book takes hours — run it in the background:
 
-# 4. MP3
-ffmpeg -i "extracted_pdf/MyBook/audio/combined_audio.wav" -q:a 2 audiobook.mp3
+```bash
+nohup .venv/bin/python make_audiobook.py extracted_pdf/MyBook --mp3 > render.log 2>&1 &
+tail -f render.log
+```
+
+### Step by step, when you want control
+
+```bash
+python clean.py "MyBook.epub"                          # 1. text
+python generate_audio.py extracted_pdf/MyBook/ --voice-profile thrilok   # 2. audio
+python combine_audio.py extracted_pdf/MyBook/audio/    # 3. one file
+ffmpeg -i extracted_pdf/MyBook/audio/combined_audio.wav -q:a 2 audiobook.mp3
 ```
 
 > Always run from the activated venv. If you launch Python from a shell that
@@ -229,13 +240,15 @@ can be A/B'd per chapter without the voice "aging" between them.
 
 ```
 book.pdf / book.epub
+      ↓  make_audiobook.py   one command: all of the below, resumable
       ↓  clean.py            extract + clean text per chapter
 extracted_pdf/BookName/{01_chapter.txt, 02_chapter.txt, ...}
       ↓  generate_audio.py   chunk → synthesize → cache each chunk → assemble
 extracted_pdf/BookName/audio/{01_chapter.wav, ...}      ← finished chapters
 extracted_pdf/BookName/audio/01_chapter_chunks/         ← resume cache
-      ↓  combine_audio.py    join chapters
+      ↓  combine_audio.py    join chapters (streams, never loads the book)
 extracted_pdf/BookName/audio/combined_audio.wav
+      ↓  ffmpeg              audiobook MP3
 ```
 
 Chunks are written to disk as they are generated, so an interrupted run resumes
@@ -245,6 +258,31 @@ one (the old path built ~700 MB of float32 in memory, which is what pushed F5
 runs into swap on 16 GB).
 
 Deleting `*_chunks/` is safe once a chapter WAV exists — that is pure cache.
+
+---
+
+## Step 0 — one command for the whole book
+
+```bash
+python make_audiobook.py extracted_pdf/BookName --voice-profile thrilok --mp3
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `book` | — | `.pdf` / `.epub` (extracts first) or a directory of chapter `.txt` |
+| `--voice-profile` | `thrilok` | Profile from `voices.json` |
+| `--model` | profile's | Override backend (`qwen3`/`zonos`/`f5`/`kokoro`/`voxtral`) |
+| `--speed` | profile's | Override playback speed |
+| `--max-words` | model default | Words per synthesis chunk |
+| `--audio-dir` | `audio` | Per-chapter output subdir |
+| `--skip` | `characters.txt`, `plot_outline.txt`, `generation_log.txt` | Extra `.txt` to ignore |
+| `--mp3` | off | Also encode 192 kbps MP3 with a title tag |
+| `--force` | off | Re-render chapters that already exist |
+| `--dry-run` | off | Print the exact commands, run nothing |
+
+It prints chapter/word counts and an estimated duration up front, then runs the
+three stages. Resumable at both levels: finished chapters are skipped, and a
+half-finished chapter continues from its chunk cache.
 
 ---
 

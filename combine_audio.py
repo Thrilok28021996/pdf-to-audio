@@ -42,59 +42,68 @@ def combine_audio_files(
     if not input_path.is_dir():
         raise ValueError(f"Path is not a directory: {input_dir}")
 
-    wav_files = sorted(input_path.glob(pattern))
+    if output_file is None:
+        output_file = str(input_path / "combined_audio.wav")
+    out_path = Path(output_file)
+
+    # Never fold a previous render back into itself, and skip chunk directories
+    # (the glob is non-recursive, but a stale combined_audio.wav is a real risk on
+    # a re-run and would silently double the book's length).
+    wav_files = [f for f in sorted(input_path.glob(pattern))
+                 if f.is_file() and f.resolve() != out_path.resolve()]
     if not wav_files:
         raise ValueError(f"No files matching '{pattern}' found in {input_dir}")
 
     logger.info(f"Found {len(wav_files)} audio files to combine")
 
-    if output_file is None:
-        output_file = str(input_path / "combined_audio.wav")
-
     sample_rate = None
-    chunks: List[np.ndarray] = []
     failed: List[str] = []
+    total = 0
+    writer = None
+    try:
+        # Stream chapter by chapter: a 7-hour book is ~2.4 GB as float32 in RAM,
+        # which is exactly what this pipeline cannot afford on a 16 GB machine.
+        for idx, wav_file in enumerate(wav_files, 1):
+            try:
+                info = sf.info(str(wav_file))
+                if sample_rate is None:
+                    sample_rate = info.samplerate
+                    out_path.parent.mkdir(parents=True, exist_ok=True)
+                    writer = sf.SoundFile(str(out_path), "w", samplerate=sample_rate,
+                                          channels=info.channels, subtype="PCM_16")
+                elif info.samplerate != sample_rate:
+                    raise ValueError(
+                        f"Sample rate mismatch: {wav_file.name} is {info.samplerate} Hz, "
+                        f"expected {sample_rate} Hz"
+                    )
 
-    for idx, wav_file in enumerate(wav_files, 1):
-        try:
-            logger.info(f"Loading {idx}/{len(wav_files)}: {wav_file.name}")
-            data, sr = sf.read(str(wav_file), dtype="float32")
-
-            if sample_rate is None:
-                sample_rate = sr
-            elif sr != sample_rate:
-                raise ValueError(
-                    f"Sample rate mismatch: {wav_file.name} is {sr} Hz, "
-                    f"expected {sample_rate} Hz"
-                )
-
-            chunks.append(data)
-
-        except Exception as e:
-            logger.error(f"Failed to load {wav_file.name}: {e}")
-            failed.append(wav_file.name)
+                logger.info(f"Appending {idx}/{len(wav_files)}: {wav_file.name} "
+                            f"({info.duration/60:.1f} min)")
+                data, _ = sf.read(str(wav_file), dtype="float32", always_2d=True)
+                writer.write(data)
+                total += data.shape[0]
+            except Exception as e:
+                logger.error(f"Failed to load {wav_file.name}: {e}")
+                failed.append(wav_file.name)
+    finally:
+        if writer is not None:
+            writer.close()
 
     if failed:
         logger.warning(
             f"Failed to load {len(failed)}/{len(wav_files)} files: "
             f"{', '.join(failed)}"
         )
-
-    if not chunks:
+    if not writer or total == 0:
         raise ValueError("No audio could be loaded — all files failed")
 
-    logger.info(f"Concatenating {len(chunks)} files...")
-    combined = np.concatenate(chunks)
-
-    sf.write(output_file, combined, sample_rate)
-
-    duration = len(combined) / sample_rate
-    size_mb = Path(output_file).stat().st_size / (1024 * 1024)
-    logger.info(f"Saved: {output_file}")
+    duration = total / sample_rate
+    size_mb = out_path.stat().st_size / (1024 * 1024)
+    logger.info(f"Saved: {out_path}")
     logger.info(f"  Duration: {duration:.1f}s ({duration / 60:.1f} min)")
     logger.info(f"  Size: {size_mb:.1f} MB")
 
-    return output_file
+    return str(out_path)
 
 
 def main() -> int:

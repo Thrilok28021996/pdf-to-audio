@@ -395,6 +395,9 @@ def main() -> int:
                              "at F5_PACE=0.78 internally)")
     parser.add_argument("--force", action="store_true",
                         help="Delete cached chunks and regenerate from scratch")
+    parser.add_argument("--skip", action="append", default=None, metavar="FILE",
+                        help="Skip this .txt filename when the input is a directory "
+                             "(repeatable), e.g. --skip characters.txt")
 
     args = parser.parse_args()
 
@@ -500,8 +503,9 @@ def main() -> int:
         text_files = [input_path]
         output_dir = input_path.parent / args.audio_dir
     else:
+        skip = set(args.skip or [])
         text_files = sorted(f for f in input_path.iterdir()
-                            if f.is_file() and f.suffix == ".txt")
+                            if f.is_file() and f.suffix == ".txt" and f.name not in skip)
         output_dir = input_path / args.audio_dir
 
     if not text_files:
