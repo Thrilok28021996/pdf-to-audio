@@ -1,10 +1,11 @@
 {
   "thrilok": {
-    "description": "Default. Qwen3 1.7B Base, cloned from samples/thrilok_self.wav (29.9 s).",
+    "description": "Default. Qwen3 1.7B Base, cloned from samples/thrilok_self.wav (29.9 s). Temperature stays 0.3: within one run 0.3/0.55/0.8 gave |dF0| 1.74/1.72/1.70 Hz (flat), and at render scale 1.45/1.36 — all against a human 2.40 Hz. Temperature is not a lever for pitch micro-variation.",
     "model": "qwen3",
     "reference_audio": "samples/thrilok_self.wav",
     "reference_text": "The take smart notes principle is based on established psychological insight, draws from a tried and tested note taking technique. This is the first comprehensive guide and description of this system in English, and not only does it explain how it works, but also why. It suits students and academics in the social sciences and humanities, non-fiction writers, and others who are in the business of reading, thinking, and writing.",
-    "speed": 0.8
+    "speed": 0.8,
+    "temperature": 0.3
   },
   "thrilok-zonos": {
     "description": "ZONOS3-Mini on the same clip — most natural delivery, no transcript needed.",

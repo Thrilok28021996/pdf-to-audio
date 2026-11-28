@@ -416,8 +416,10 @@ def main() -> int:
                         help="PyTorch device for qwen3/kokoro (default: cpu). Ignored for f5/voxtral — those are MLX-native.")
     parser.add_argument("--max-words", type=int, default=None,
                         help="Max words per chunk (default: model-appropriate)")
-    parser.add_argument("--tts-temperature", type=float, default=0.3,
-                        help="Qwen3 sampling temperature 0.0-1.0 (default: 0.3 — low drift; do NOT use 0.0, greedy collapses long chunks into silence)")
+    parser.add_argument("--tts-temperature", type=float, default=None,
+                        help="Qwen3 sampling temperature 0.0-1.0 (default: 0.3 — low drift; "
+                             "do NOT use 0.0, greedy collapses long chunks into silence). "
+                             "0.5-0.55 adds audible pitch micro-variation")
     parser.add_argument("--speed", type=float, default=None,
                         help="Playback speed 0.5-1.5 (default: 1.0; f5 already narrates "
                              "at F5_PACE=0.78 internally)")
@@ -449,6 +451,7 @@ def main() -> int:
     args.reference_audio = _pick(args.reference_audio, "reference_audio", None)
     args.reference_text = _pick(args.reference_text, "reference_text", None)
     args.speed = _pick(args.speed, "speed", 1.0)
+    args.tts_temperature = _pick(args.tts_temperature, "temperature", 0.3)
 
     # --- Cloning preflight: fail before a book-long run, not during it. ---
     if args.reference_audio:
