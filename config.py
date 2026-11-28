@@ -26,6 +26,15 @@ class AudioConfig:
     MAX_AUDIO_VALUE = 32767
     TARGET_DBFS = _env_float("TARGET_DBFS", -18.0)  # audiobook loudness target
 
+    # Pause lengths by boundary type. Narration needs more air than the old
+    # flat 0.3 s sentence / 0.6 s paragraph split gave it.
+    GAP_COMMA = _env_float("GAP_COMMA", 0.18)
+    GAP_SENTENCE = _env_float("GAP_SENTENCE", 0.42)
+    GAP_PARAGRAPH = _env_float("GAP_PARAGRAPH", 1.05)
+    GAP_SCENE = _env_float("GAP_SCENE", 1.8)
+    # How much of the previous chunk's decay is carried into the next gap.
+    BRIDGE_MS = _env_int("BRIDGE_MS", 180)
+
 
 class PDFConfig:
     HEADER_THRESHOLD = _env_int("HEADER_THRESHOLD", 50)

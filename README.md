@@ -66,35 +66,39 @@ voice and the whole run is wasted, so `generate_audio.py` refuses to start.
 
 ### Saved voice profiles (recommended)
 
-Stop retyping the clip path and transcript. Put them in `voices.json`:
+Stop retyping the clip path and transcript. They live in `voices.json`:
 
 ```json
 {
-  "narrator-f": {
+  "thrilok": {
     "model": "qwen3",
-    "reference_audio": "samples/female_clip_24k.wav",
-    "reference_text": "i find that when we take our time the most beautiful insights often emerge",
-    "speed": 1.0
+    "reference_audio": "samples/thrilok_ref.wav",
+    "reference_text": "I find that when we take our time the most beautiful insights often emerge.",
+    "speed": 0.8
   }
 }
 ```
 
 ```bash
-python generate_audio.py extracted_pdf/Book/ --voice-profile narrator-f
+python generate_audio.py extracted_pdf/Book/ --voice-profile thrilok
 ```
 
-Shipped profiles: `narrator-f` (qwen3 clone), `narrator-f-f5` (same clip via F5),
-`thrilok` (your own voice — fill in its transcript), `default-qwen3` (no cloning).
+Shipped profiles: `thrilok` (default — Qwen3 1.7B clone), `thrilok-zonos`
+(ZONOS3-Mini, same clip), `thrilok-f5` (F5), `preset-serena` (no cloning).
 Relative paths resolve against the repo root. Explicit flags override the profile,
-so `--voice-profile narrator-f --speed 0.9` works.
+so `--voice-profile thrilok --speed 0.9` works.
+
+Note on `samples/thrilok_ref.wav`: it is 4.86 s, and short references cost register
+fidelity (≈ −20% pitch drift). If you record a longer take (15–30 s, same voice),
+point the profile at it and the clone tightens noticeably.
 
 ### Or pass the clip directly
 
 ```bash
 python generate_audio.py extracted_pdf/Book/ \
   --model qwen3 \
-  --reference-audio samples/female_clip_24k.wav \
-  --reference-text "i find that when we take our time the most beautiful insights often emerge"
+  --reference-audio samples/thrilok_ref.wav \
+  --reference-text "I find that when we take our time the most beautiful insights often emerge."
 ```
 
 The cloned voice is used for every chunk in the run. Do **not** also pass
@@ -278,6 +282,29 @@ python generate_audio.py extracted_pdf/BookName/
 | `--audio-dir` | `audio` | Output subdirectory name |
 | `--force` | off | Delete cached chunks and regenerate |
 
+### Chunk joins — why they stop sounding stitched
+
+Assembly is where a chunked narration either reads or rattles. Three things
+happen at every join:
+
+1. **Silence trim.** Each chunk is trimmed of its own lead/tail silence. TTS chunks
+   end with wildly different amounts of dead air; leaving it in means the code
+   "adds 0.42 s" but the real pause wanders. Trimming first made the measured
+   pause lengths match the configured ones.
+2. **Text-aware pauses.** The gap that follows a chunk is sized by what the text
+   says: comma `0.18 s`, sentence `0.42 s`, paragraph `1.05 s`, scene break
+   `1.8 s` (`PDF2AUDIO_GAP_*` overrides).
+3. **Tail decay across the seam.** Instead of cutting to digital silence in one
+   sample, the last 180 ms fades out into the gap (`PDF2AUDIO_BRIDGE_MS`), so
+   energy decays across the join instead of stopping dead.
+
+Measured on a synthetic worst case (chunks whose pitch and trailing silence differ
+by design), the abruptest speech→silence drop fell from **174 dB in one 10 ms frame
+to 20 dB spread over the fade**, and on a real 6-chunk chapter from 10.1 dB to
+9.5 dB while removing **2.35 s of dead air**. The click proxy dropped from 0.19 to
+0.13. What this does *not* do is carry prosody — pitch still resets per chunk,
+because every chunk is generated independently from the reference.
+
 ### Speed, and F5's built-in pace
 
 `--speed` time-stretches the finished chunk (pitch preserved). F5 *also* has a
@@ -424,11 +451,11 @@ f5_audio_wrapper.py                       F5-TTS-MLX (+ cloning)
 voxtral_tts_wrapper.py                    Voxtral via mlx-audio (presets only)
 kokoro_audio_wrapper.py                   Kokoro-82M via PyTorch
 combine_audio.py                          join chapter WAVs
-utils.py                                  audio assembly, normalization, helpers
+utils.py                                  join/trim/fade, normalization, helpers
 config.py                                 env-overridable settings (PDF2AUDIO_*)
 voices.json                               saved voice-clone profiles
-samples/                                  reference clips + cover art
-make_karaoke_video*.py                    karaoke video renderers (optional)
+samples/                                  reference clips
+tools/                                    karaoke video renderers (optional)
 ```
 
 `config.py` knobs (all overridable with `PDF2AUDIO_*` env vars):

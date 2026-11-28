@@ -82,10 +82,19 @@ def load_voice_profile(name: str, logger) -> dict:
     return profile
 
 
+SCENE_BREAK = re.compile(r"(?:\n\s*){2,}")
+
+
 def split_into_chunks(text: str, max_words: int) -> List[tuple]:
     """Split text into sentence-aware chunks under max_words.
 
-    Returns list of (chunk_text, is_paragraph_end) tuples.
+    Returns (chunk_text, boundary_kind) tuples, where boundary_kind describes the
+    join that follows the chunk and drives the pause length at assembly:
+        "comma"      mid-sentence split (a sentence longer than max_words)
+        "sentence"   more sentences follow in the same paragraph
+        "paragraph"  paragraph ends
+        "scene"      paragraph ends and a blank-line/ornament break follows
+        "none"       last chunk
     """
     paragraphs = PARAGRAPH_SPLIT.split(text.strip())
     chunks: List[tuple] = []
@@ -98,6 +107,11 @@ def split_into_chunks(text: str, max_words: int) -> List[tuple]:
         current: List[str] = []
         count = 0
         is_last_para = p_idx == len(paragraphs) - 1
+        # A section break is either a short ornament line ("***", "—") or the
+        # next paragraph being short and self-contained.
+        is_scene = False
+        if not is_last_para and len(paragraph.split()) <= 6:
+            is_scene = not re.search(r"[.!?]\s*$", paragraph)
 
         for s_idx, sentence in enumerate(sentences):
             sentence = sentence.strip()
@@ -109,17 +123,23 @@ def split_into_chunks(text: str, max_words: int) -> List[tuple]:
 
             if n > max_words:
                 if current:
-                    chunks.append((" ".join(current), False))
+                    chunks.append((" ".join(current), "sentence"))
                     current = []
                     count = 0
                 for w_start in range(0, n, max_words):
                     sub = " ".join(words[w_start:w_start + max_words])
                     is_last_sub = w_start + max_words >= n
-                    chunks.append((sub, is_last_sentence and is_last_sub and not is_last_para))
+                    if not is_last_sub:
+                        kind = "comma"
+                    elif is_last_sentence:
+                        kind = "none" if is_last_para else ("scene" if is_scene else "paragraph")
+                    else:
+                        kind = "sentence"
+                    chunks.append((sub, kind))
                 continue
 
             if count + n > max_words and current:
-                chunks.append((" ".join(current), False))
+                chunks.append((" ".join(current), "sentence"))
                 current = [sentence]
                 count = n
             else:
@@ -127,10 +147,14 @@ def split_into_chunks(text: str, max_words: int) -> List[tuple]:
                 count += n
 
             if is_last_sentence and current:
-                chunks.append((" ".join(current), not is_last_para))
+                kind = "none" if is_last_para else ("scene" if is_scene else "paragraph")
+                chunks.append((" ".join(current), kind))
                 current = []
                 count = 0
 
+    # Anything trailing gets a terminal boundary rather than dangling.
+    if chunks:
+        chunks[-1] = (chunks[-1][0], "none")
     return chunks
 
 
@@ -271,16 +295,16 @@ def generate_chapter(text_file: Path, wrapper, model_name: str,
     chunk_dir.mkdir(exist_ok=True)
     fingerprint_path.write_text(voice_key)
 
-    para_flags: List[bool] = []
+    para_flags: List[str] = []  # boundary kind after each chunk
     failed = 0
     fallback_sr = wrapper.sample_rate
 
     logger.debug(f"RAM before generation: {_rss_mb():.0f} MB")
 
     # Generate phase: write each chunk to disk, don't hold audio in RAM
-    for idx, (chunk, is_para_end) in enumerate(chunks, 1):
+    for idx, (chunk, boundary) in enumerate(chunks, 1):
         chunk_path = chunk_dir / f"chunk_{idx:04d}.wav"
-        para_flags.append(is_para_end)
+        para_flags.append(boundary or "sentence")
 
         if chunk_path.exists():
             continue
@@ -321,7 +345,7 @@ def generate_chapter(text_file: Path, wrapper, model_name: str,
     chunk_paths = [chunk_dir / f"chunk_{i + 1:04d}.wav" for i in range(len(chunks))]
     duration = assemble_chapter(
         chunk_paths, para_flags, output_path, sample_rate=sr,
-        silence_gap_seconds=AudioConfig.SILENCE_GAP_SECONDS,
+        bridge_ms=AudioConfig.BRIDGE_MS,
     )
     logger.info(f"Saved {output_path.name} ({duration:.1f}s, {duration/60:.1f} min)")
     logger.debug(f"RAM after save: {_rss_mb():.0f} MB")

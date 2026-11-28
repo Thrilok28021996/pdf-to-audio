@@ -89,23 +89,64 @@ def normalize_audio(audio_data: np.ndarray, sample_rate: int = 24000,
     return (audio * max_value).astype(np.int16)
 
 
+def _trim_edges(x: np.ndarray, sr: int, thresh_db: float = -45.0,
+                keep_ms: int = 25) -> np.ndarray:
+    """Trim leading/trailing silence so pauses are set by us, not by the model.
+
+    TTS chunks end with wildly different amounts of trailing silence; leaving
+    them in makes the gap between chunks vary even though the code "adds 0.3 s".
+    Trimming first is what makes text-aware pauses actually consistent.
+    """
+    if x.size == 0:
+        return x
+    thresh = 10 ** (thresh_db / 20.0) * max(float(np.abs(x).max()), 1e-9)
+    loud = np.flatnonzero(np.abs(x) > thresh)
+    if loud.size == 0:
+        return np.zeros(0, dtype=np.float32)
+    keep = int(sr * keep_ms / 1000)
+    start = max(0, int(loud[0]) - keep)
+    end = min(len(x), int(loud[-1]) + keep)
+    return x[start:end]
+
+
+def _fade(x: np.ndarray, fade_in: bool, n: int) -> np.ndarray:
+    """Cosine fade over n samples at the start (fade_in) or end (fade_out)."""
+    n = min(n, len(x))
+    if n <= 0:
+        return x
+    ramp = 0.5 - 0.5 * np.cos(np.linspace(0.0, np.pi, n, dtype=np.float32))
+    y = x.copy()
+    if fade_in:
+        y[:n] *= ramp
+    else:
+        y[-n:] *= ramp[::-1]
+    return y
+
+
 def assemble_chapter(
     chunk_paths: List[Path],
-    para_ends: List[bool],
+    boundary_kinds: List[str],
     out_path: Path,
     sample_rate: int,
-    silence_gap_seconds: float = 0.3,
+    gaps: Optional[dict] = None,
+    bridge_ms: int = 180,
     max_value: Optional[int] = None,
 ) -> float:
     """Join chunk WAVs into one int16 chapter WAV with flat memory use.
 
-    Reads each chunk from disk twice (peak pass, then write pass) instead of
-    materialising the whole chapter as float32 in RAM — a 1-hour chapter is
-    ~350 MB float32 plus a ~350 MB copy for normalization, which matters
-    next to a 5 GB F5 model on a 16 GB machine.
+    Two things make joins stop sounding stitched:
 
-    The 80 Hz high-pass keeps its filter state across chunks and gaps, so the
-    result matches filtering the concatenated signal (no per-chunk transients).
+    1. **Silence-trimmed chunks + text-aware gaps.** Every chunk is trimmed of
+       its own lead/tail silence, then a gap sized by punctuation is inserted
+       (comma < sentence < paragraph < scene break). Without the trim, a chunk
+       that happened to end with 0.6 s of trailing silence gets 0.3 s on top and
+       the "rhythm" wanders.
+    2. **Tail carry.** The previous chunk's last ~180 ms is faded out *into the
+       start of the gap* instead of a hard cut to digital silence, so the room
+       tone and energy decay across the seam rather than resetting.
+
+    The 80 Hz high-pass keeps its filter state across chunks, gaps and tails, so
+    the result matches filtering the concatenated signal.
 
     Returns the written duration in seconds.
     """
@@ -113,33 +154,57 @@ def assemble_chapter(
 
     if max_value is None:
         max_value = AudioConfig.MAX_AUDIO_VALUE
-    if len(chunk_paths) != len(para_ends):
-        raise ValueError("chunk_paths and para_ends must be the same length")
+    if len(chunk_paths) != len(boundary_kinds):
+        raise ValueError("chunk_paths and boundary_kinds must be the same length")
     if not chunk_paths:
         raise ValueError("No chunks to assemble")
 
-    sentence_gap = np.zeros(int(sample_rate * silence_gap_seconds), dtype=np.float32)
-    para_gap = np.zeros(int(sample_rate * silence_gap_seconds * 2), dtype=np.float32)
+    gap_table = {
+        "comma": AudioConfig.GAP_COMMA,
+        "sentence": AudioConfig.GAP_SENTENCE,
+        "paragraph": AudioConfig.GAP_PARAGRAPH,
+        "scene": AudioConfig.GAP_SCENE,
+    }
+    if gaps:
+        gap_table.update(gaps)
+
     sos = butter(4, 80.0 / (sample_rate / 2), btype="high", output="sos")
+    tail_n = int(sample_rate * bridge_ms / 1000)
+    fade_n = int(sample_rate * 0.006)  # 6 ms micro-fade on hard edges
 
     def _stream():
-        """Yield successive audio blocks with high-pass state carried across the run."""
+        """Yield audio blocks; high-pass filter state persists across the run."""
         zi = None
-        last = len(chunk_paths) - 1
+
+        def hp(block):
+            nonlocal zi
+            if block.size == 0:
+                return block
+            if zi is None:
+                zi = sosfilt_zi(sos) * float(block[0])
+            out, zi = sosfilt(sos, block.astype(np.float32), zi=zi)
+            return out.astype(np.float32)
+
         for i, path in enumerate(chunk_paths):
             data, _ = sf.read(str(path), dtype="float32")
             if data.ndim > 1:
                 data = data.mean(axis=1)
+            data = _trim_edges(np.asarray(data, dtype=np.float32), sample_rate)
             if data.size:
-                if zi is None:
-                    zi = sosfilt_zi(sos) * float(data[0])
-                data, zi = sosfilt(sos, data.astype(np.float32), zi=zi)
-                yield data.astype(np.float32)
-            if i < last:
-                gap = para_gap if para_ends[i] else sentence_gap
-                if zi is not None:
-                    gap, zi = sosfilt(sos, gap, zi=zi)
-                yield gap.astype(np.float32)
+                has_gap = i < len(chunk_paths) - 1
+                # Tail carry: decay over bridge_ms into the gap instead of
+                # stopping the waveform dead. The fade lives inside the chunk,
+                # so the gap itself is still pure silence and nothing can jump
+                # at the seam.
+                fade_out = min(tail_n if has_gap else fade_n, max(1, len(data)))
+                data = _fade(_fade(data, True, fade_n), False, fade_out)
+                yield hp(data)
+
+            if i < len(chunk_paths) - 1:
+                kind = boundary_kinds[i] or "sentence"
+                gap = np.zeros(int(sample_rate * gap_table.get(kind, gap_table["sentence"])),
+                               dtype=np.float32)
+                yield hp(gap)
 
     # Pass 1 — global peak (post-filter), so the chapter peaks consistently.
     peak = 0.0
