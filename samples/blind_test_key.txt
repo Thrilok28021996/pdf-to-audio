@@ -1,0 +1,8 @@
+Blind test - which segments are synthetic?
+Beeps announce each segment: 1 beep = segment 1, 2 beeps = segment 2, etc.
+Score it first, then read on.
+
+1. human
+2. clone
+3. clone
+4. human

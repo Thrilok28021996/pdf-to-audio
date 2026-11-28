@@ -104,6 +104,25 @@ biggest lever on clone fidelity — the 4.86 s clip this replaced produced a clo
 **19.7% flat** in pitch; the 29.9 s clip produces **−0.6%**. If you switch clips,
 keep them 20 s or longer.
 
+### Accepted configuration
+
+Blind same-content A/B (two 7 s human segments, two clone segments reading the same
+words, beep-announced): **the listener could not separate them.** That is the
+acceptance bar for casual listening, so these settings are frozen:
+
+| | |
+|---|---|
+| Backend / checkpoint | `qwen3` → `Qwen3-TTS-12Hz-1.7B-Base-8bit` |
+| Reference | `samples/thrilok_self.wav`, 29.9 s, exact transcript |
+| Speed / temperature | `0.8` (~162 WPM) / `0.3` |
+| Chunking | 100 words max, micro-chunks < 20 words merged forward |
+| Joins | trim + text-aware gaps + 180 ms tail decay |
+
+Measured against the human reference: pitch drift +0.6%, F0 IQR 27.5 vs 24.5,
+WER 0.00, no drift over 25 chunks. The one remaining gap is fine pitch
+micro-variation (1.45 vs 2.40 Hz) — inaudible on speakers and earbuds, audible on
+good headphones, and **not** fixable by temperature (tested 0.3/0.55/0.8: flat).
+
 ### Or pass the clip directly
 
 ```bash
