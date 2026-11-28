@@ -1,22 +1,22 @@
 {
   "thrilok": {
-    "description": "Default. Qwen3 1.7B Base, cloned from samples/thrilok_ref.wav (4.86 s).",
+    "description": "Default. Qwen3 1.7B Base, cloned from samples/thrilok_self.wav (29.9 s).",
     "model": "qwen3",
-    "reference_audio": "samples/thrilok_ref.wav",
-    "reference_text": "I find that when we take our time the most beautiful insights often emerge.",
+    "reference_audio": "samples/thrilok_self.wav",
+    "reference_text": "The Take Smart Notes principle is based on established psychological insight and draws from a tried and tested note-taking technique. This is the first comprehensive guide and description of this system in English. And not only does it explain how it works, but also why. It suits students and academics in the social sciences and humanities, non-fiction writers and others who are in the business of reading, thinking and writing.",
     "speed": 0.8
   },
   "thrilok-zonos": {
     "description": "ZONOS3-Mini on the same clip — most natural delivery, no transcript needed.",
     "model": "zonos",
-    "reference_audio": "samples/thrilok_ref.wav",
+    "reference_audio": "samples/thrilok_self.wav",
     "speed": 0.85
   },
   "thrilok-f5": {
     "description": "F5-TTS on the same clip. Slower (~5 GB, 3x realtime); use for short pieces.",
     "model": "f5",
-    "reference_audio": "samples/thrilok_ref.wav",
-    "reference_text": "I find that when we take our time the most beautiful insights often emerge."
+    "reference_audio": "samples/thrilok_self.wav",
+    "reference_text": "The Take Smart Notes principle is based on established psychological insight and draws from a tried and tested note-taking technique. This is the first comprehensive guide and description of this system in English. And not only does it explain how it works, but also why. It suits students and academics in the social sciences and humanities, non-fiction writers and others who are in the business of reading, thinking and writing."
   },
   "preset-serena": {
     "description": "No cloning — Qwen3 built-in preset voice (CustomVoice checkpoint).",

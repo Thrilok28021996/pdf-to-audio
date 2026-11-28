@@ -4,9 +4,12 @@ Reference clips for voice cloning. Media only — nothing here is load-bearing.
 
 | File | What it is |
 |---|---|
-| `thrilok_ref.wav` | **The clone reference.** 4.86 s, 24 kHz mono PCM, ~170 Hz |
-| `voice_preview_female.wav` | 26.7 s alternate reference — a longer clip holds pitch better (numbers in the root README) |
+| `thrilok_self.wav` | **The clone reference.** 29.9 s, 24 kHz mono PCM, ~149 Hz, decoded from `thrilok-self.mp3` (48 kHz ALAC) |
+| `thrilok-self.mp3` | Original recording (actually ALAC-in-M4A, despite the extension) |
+| `voice_preview_female.wav` | Alternate reference, 26.7 s |
 | `voice_preview_female.mp3` | Original MP3 the WAV above was converted from |
+| `demo_thrilok_self.wav` | 5-paragraph render from `thrilok_self.wav`, new joins |
+| `ab_thrilok_self.wav` | 11 s real voice → 11 s clone, same sentence flow |
 
 Transcripts live in `voices.json`, not here.
 

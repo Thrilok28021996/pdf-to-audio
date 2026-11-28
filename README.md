@@ -72,8 +72,8 @@ Stop retyping the clip path and transcript. They live in `voices.json`:
 {
   "thrilok": {
     "model": "qwen3",
-    "reference_audio": "samples/thrilok_ref.wav",
-    "reference_text": "I find that when we take our time the most beautiful insights often emerge.",
+    "reference_audio": "samples/thrilok_self.wav",
+    "reference_text": "The Take Smart Notes principle is based on established psychological insight and draws from a tried and tested note-taking technique. …",
     "speed": 0.8
   }
 }
@@ -88,17 +88,18 @@ Shipped profiles: `thrilok` (default — Qwen3 1.7B clone), `thrilok-zonos`
 Relative paths resolve against the repo root. Explicit flags override the profile,
 so `--voice-profile thrilok --speed 0.9` works.
 
-Note on `samples/thrilok_ref.wav`: it is 4.86 s, and short references cost register
-fidelity (≈ −20% pitch drift). If you record a longer take (15–30 s, same voice),
-point the profile at it and the clone tightens noticeably.
+The reference is now 29.9 s (`samples/thrilok_self.wav`). Length is the single
+biggest lever on clone fidelity — the 4.86 s clip this replaced produced a clone
+**19.7% flat** in pitch; the 29.9 s clip produces **−0.6%**. If you switch clips,
+keep them 20 s or longer.
 
 ### Or pass the clip directly
 
 ```bash
 python generate_audio.py extracted_pdf/Book/ \
   --model qwen3 \
-  --reference-audio samples/thrilok_ref.wav \
-  --reference-text "I find that when we take our time the most beautiful insights often emerge."
+  --reference-audio samples/thrilok_self.wav \
+  --reference-text "The Take Smart Notes principle is based on established psychological insight and draws from a tried and tested note-taking technique."
 ```
 
 The cloned voice is used for every chunk in the run. Do **not** also pass
